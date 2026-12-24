@@ -1,0 +1,92 @@
+const PAGE: usize = 0x1000;
+const STARTS: [usize; 3] = [0, 0x10, 0x40];
+
+fn word(data: &[u8], at: usize) -> Option<u32> {
+    data.get(at..)?.first_chunk().map(|bytes| u32::from_le_bytes(*bytes))
+}
+
+pub fn is_ram(data: &[u8]) -> bool {
+    let words = [0, 4, 8, 12].map(|at| word(data, at));
+    let [Some(lui), Some(addiu), Some(jr), Some(nop)] = words else { return false };
+    lui & 0xffff_f000 == 0x3c1a_8000 && addiu >> 16 == 0x275a && jr == 0x0340_0008 && nop == 0
+}
+
+pub fn is_rom(data: &[u8]) -> bool {
+    word(data, 0) == Some(0x8037_1240)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Found {
+    pub ram: Option<u64>,
+    pub rom: Option<u64>,
+}
+
+impl Found {
+    fn is_complete(&self) -> bool {
+        self.ram.is_some() && self.rom.is_some()
+    }
+
+    fn check(&mut self, addr: u64, data: &[u8]) {
+        if self.ram.is_none() && is_ram(data) {
+            self.ram = Some(addr);
+        }
+        if self.rom.is_none() && is_rom(data) {
+            self.rom = Some(addr);
+        }
+    }
+}
+
+pub fn scan(regions: &[(u64, u64)], read: impl Fn(u64, &mut [u8]) -> bool) -> Found {
+    let mut found = Found::default();
+    let mut head = [0; STARTS[2] + 16];
+    for &(start, end) in regions {
+        for page in (start..end).step_by(PAGE) {
+            if found.is_complete() {
+                return found;
+            }
+            if read(page, &mut head) {
+                STARTS.iter().for_each(|&at| found.check(page + at as u64, &head[at..]));
+            }
+        }
+    }
+    let mut chunk = vec![0; 0x10_0000];
+    for &(start, end) in regions {
+        for base in (start..end).step_by(chunk.len()) {
+            if found.is_complete() {
+                return found;
+            }
+            let len = chunk.len().min((end - base) as usize);
+            if read(base, &mut chunk[..len]) {
+                (0..len).step_by(16).for_each(|at| found.check(base + at as u64, &chunk[at..len]));
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAM: [u32; 4] = [0x3c1a_8032, 0x275a_7650, 0x0340_0008, 0];
+
+    fn search(ram_at: usize, rom_at: usize) -> Found {
+        let mut memory = vec![0u8; 0x30_0000];
+        for (i, word) in RAM.iter().enumerate() {
+            memory[ram_at + i * 4..][..4].copy_from_slice(&word.to_le_bytes());
+        }
+        memory[rom_at..][..4].copy_from_slice(&0x8037_1240u32.to_le_bytes());
+        const BASE: u64 = 0x7f00_0000_0000;
+        let found = scan(&[(BASE, BASE + memory.len() as u64)], |addr, out| {
+            let at = (addr - BASE) as usize;
+            memory.get(at..at + out.len()).map(|data| out.copy_from_slice(data)).is_some()
+        });
+        Found { ram: found.ram.map(|a| a - BASE), rom: found.rom.map(|a| a - BASE) }
+    }
+
+    #[test]
+    fn finds_memory_wherever_it_starts() {
+        assert_eq!(search(0x5000, 0x20_0010), Found { ram: Some(0x5000), rom: Some(0x20_0010) });
+        assert_eq!(search(0x5040, 0x9120), Found { ram: Some(0x5040), rom: Some(0x9120) });
+    }
+}

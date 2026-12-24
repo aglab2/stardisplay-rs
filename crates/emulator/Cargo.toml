@@ -1,0 +1,13 @@
+[package]
+name = "stardisplay-emulator"
+description = "Finds running emulators and accesses the console memory inside them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stardisplay-core = { path = "../core" }
+thiserror = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+stardisplay-elevator = { path = "../elevator" }

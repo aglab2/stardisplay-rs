@@ -1,0 +1,151 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using MIPSInterpreter;
+using Newtonsoft.Json;
+
+namespace StarDisplay
+{
+    static class Recorder
+    {
+        static string Hash(byte[] b)
+        {
+            using (var sha = SHA256.Create())
+                return string.Concat(sha.ComputeHash(b).Select(x => x.ToString("x2")));
+        }
+
+        static byte[] Rgba(Bitmap b)
+        {
+            var o = new List<byte>();
+            for (int y = 0; y < b.Height; y++)
+                for (int x = 0; x < b.Width; x++)
+                {
+                    Color c = b.GetPixel(x, y);
+                    // Colour under full transparency is meaningless and GDI+ versions differ on it
+                    if (c.A == 0) o.AddRange(new byte[] { 0, 0, 0, 0 });
+                    else o.AddRange(new[] { c.R, c.G, c.B, c.A });
+                }
+            return o.ToArray();
+        }
+
+        static string Rows(IEnumerable<LineDescriptionEx> rows)
+        {
+            var sb = new StringBuilder();
+            foreach (var r in rows)
+            {
+                if (r is StarsLineDescription s)
+                    sb.Append("S|" + s.text + "|" + s.offset + "|" + s.starMask + "|" + s.highlightOffset + "|" + s.highlightStarMask + "|" + (s.useExtraIcon ? 1 : 0) + "\n");
+                else if (r is TextOnlyLineDescription t)
+                    sb.Append("T|" + t.text + "\n");
+                else
+                    sb.Append("T|\n");
+            }
+            return sb.ToString();
+        }
+
+        static void Dump(string file)
+        {
+            byte[] raw = File.ReadAllBytes(file);
+            var mem = new uint[0x100000];
+            for (int i = 0; i < mem.Length; i++)
+                mem[i] = (uint)(raw[4 * i] << 24 | raw[4 * i + 1] << 16 | raw[4 * i + 2] << 8 | raw[4 * i + 3]);
+            var d = new DecompManager(mem);
+            string res = d.gSaveBuffer.HasValue
+                ? string.Format("{0:x}\t{1:x}\t{2:x}\t{3:x}", (uint)d.gSaveBuffer.Value, d.gSaveBufferSize, d.gSaveFileSize, d.VerificationOffset)
+                : "none";
+            Console.WriteLine("dump\t" + Path.GetFileName(file) + "\t" + res);
+        }
+
+        static string Try(Func<int> f)
+        {
+            try { return f().ToString(); } catch (Exception) { return "x"; }
+        }
+
+        static void Rom(string file)
+        {
+            string id = Hash(File.ReadAllBytes(file)).Substring(0, 16);
+            var rm = new ROMManager(file);
+            Func<List<uint>, string> hex = l => string.Join(",", l.Select(x => x.ToString("x")));
+            var console = Console.Out;
+            console.WriteLine("rom\t" + id + "\tname\t" + rm.GetROMName());
+            console.WriteLine("rom\t" + id + "\tbehaviours\t" + hex(rm.GetRedsBehavAddresses()) + ";" + hex(rm.GetSecretsBehavAddresses()) + ";" + hex(rm.GetPanelsBehavAddresses()));
+            var sb = new StringBuilder();
+            for (int level = 0; level < 0x28; level++)
+                for (int area = 0; area < 5; area++)
+                    for (int star = 0; star < 8; star++)
+                    {
+                        string t = Try(() => rm.ParseReds(level, star, area)) + "/" + Try(() => rm.ParseSecrets(level, star, area)) + "/" + Try(() => rm.ParseFlipswitches(level, star, area));
+                        if (t != "0/0/0") sb.Append(level + ":" + area + ":" + star + "=" + t + " ");
+                    }
+            console.WriteLine("rom\t" + id + "\tcollectables\t" + sb.ToString().Trim());
+
+            var ld = LayoutDescriptionEx.GenerateDefault();
+            Console.SetOut(TextWriter.Null);
+            string masks;
+            try { rm.ParseStars(ld); masks = string.Join(",", ld.courseDescription.Concat(ld.secretDescription).OfType<StarsLineDescription>().Select(s => s.starMask)); }
+            catch (Exception) { masks = "x"; }
+            Console.SetOut(console);
+            console.WriteLine("rom\t" + id + "\tmasks\t" + masks);
+
+            string icon;
+            try { icon = Hash(Rgba(rm.GetStarImage())); } catch (Exception) { icon = "x"; }
+            console.WriteLine("rom\t" + id + "\ticon\t" + icon);
+        }
+
+        static void Layout(string file)
+        {
+            string res;
+            try
+            {
+                var json = File.ReadAllText(file);
+                LayoutDescriptionEx ld = json.Contains("https://parallel-launcher.ca/layout/")
+                    ? new LayoutDescriptionEx(JsonConvert.DeserializeObject<LayoutAdvanced>(json))
+                    : JsonConvert.DeserializeObject<LayoutDescriptionEx>(json);
+                ld.RecountStars();
+                ld.Trim();
+                string rows = Rows(ld.courseDescription) + "--\n" + Rows(ld.secretDescription);
+                res = ld.starsShown + "\t" + ld.starAmount + "\t" + (ld.useEmptyStars ? 1 : 0) + "\t"
+                    + ld.goldStar.Width + "x" + ld.goldStar.Height + "\t" + Hash(Encoding.UTF8.GetBytes(rows)).Substring(0, 16);
+            }
+            catch (Exception e) { res = "error"; Console.Error.WriteLine(file + ": " + e.GetType().Name + " " + e.Message.Split('\n')[0]); }
+            Console.WriteLine("layout\t" + Path.GetFileName(file) + "\t" + res);
+        }
+
+        static void Icons(string testIcon)
+        {
+            var ld = LayoutDescriptionEx.GenerateDefault();
+            Console.WriteLine("default\t" + ld.starAmount + "\t" + Hash(Encoding.UTF8.GetBytes(Rows(ld.courseDescription) + "--\n" + Rows(ld.secretDescription))).Substring(0, 16));
+            ld.goldStar = new Bitmap(testIcon);
+            ld.GenerateDarkStar(); ld.GenerateInvertedStar(); ld.GenerateOutline();
+            Console.WriteLine("icon\tsource\t" + Hash(Rgba(ld.goldStar)));
+            Console.WriteLine("icon\tdark\t" + Hash(Rgba(ld.darkStar)));
+            Console.WriteLine("icon\tinverted\t" + Hash(Rgba(ld.invertedStar)));
+            Console.WriteLine("icon\toutline\t" + Hash(Rgba(ld.redOutline)));
+            ld.useEmptyStars = true; ld.GenerateDarkStar();
+            Console.WriteLine("icon\tempty alpha\t" + Hash(Rgba(ld.darkStar).Where((_, i) => i % 4 == 3).ToArray()));
+            ld.SaturateStar();
+            Console.WriteLine("icon\tsaturated\t" + Hash(Rgba(ld.goldStar)));
+
+            var back = JsonConvert.DeserializeObject<LayoutDescriptionEx>("{\"courseDescription\":[],\"secretDescription\":[],\"redOutline\":null}");
+            Console.Error.WriteLine("null redOutline loads as: " + (back.redOutline == null ? "null" : "an icon, equal to gold star: " + (Hash(Rgba(back.redOutline)) == Hash(Rgba(Resource.gold_star)))));
+        }
+
+        static void Main(string[] a)
+        {
+            Console.OutputEncoding = new UTF8Encoding(false);
+            Resource.Root = a[0];
+            foreach (var f in a.Skip(2))
+                switch (a[1])
+                {
+                    case "dump": Dump(f); break;
+                    case "rom": Rom(f); break;
+                    case "layout": Layout(f); break;
+                    case "icons": Icons(f); break;
+                }
+        }
+    }
+}

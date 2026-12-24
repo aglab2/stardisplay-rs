@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+orig=$(realpath "$1"); json=$(realpath "$2")
+build=$(mktemp -d); trap 'rm -rf "$build"' EXIT
+cp "$json" "$build/Newtonsoft.Json.dll"
+sm=$orig/StarManager; mi=$orig/MIPSInterpreter
+csc -nologo -nowarn:0168,0169,0414,0649,8632 -unsafe -out:"$build/rec.exe" \
+  -r:"$build/Newtonsoft.Json.dll" -r:System.Drawing.dll -r:System.IO.Compression.dll -r:System.IO.Compression.FileSystem.dll -r:Facades/netstandard.dll \
+  "$root"/tools/record-golden/{Stubs,Recorder}.cs \
+  "$sm"/{LevelInfo,Managers/Manager,Managers/ROMManager}.cs \
+  "$sm"/ViewHelper/{LayoutDescriptionEx,LayoutAdvanced,ImageConverter,ImageProcessing,Color}.cs \
+  "$mi"/{Converter,DecompManager,Types,Instruction,Decompiler,Memory,Interpreter}.cs >&2
+rec() { mono "$build/rec.exe" "$orig" "$@"; }
+out=$build/out; mkdir "$out"
+rec icons "$root/crates/core/tests/hard_edged_star.png" > "$out/1" & jobs=($!)
+rec dump "$root"/fixtures/dumps/*.bin > "$out/2" & jobs+=($!)
+# One process per ROM: the original keeps segment addresses in statics that leak between ROMs
+n=100
+for f in "$root"/fixtures/roms/*; do n=$((n + 1)); rec rom "$f" > "$out/3-$n" & jobs+=($!); done
+rec layout "$root"/fixtures/layouts/*.jsml > "$out/4" & jobs+=($!)
+for job in "${jobs[@]}"; do wait "$job"; done
+cat "$out"/*
