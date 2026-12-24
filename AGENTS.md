@@ -4,6 +4,8 @@ This project is a Rust rewrite of Star Display. The golden implementation is the
 
 Vocabulary is in `GLOSSARY.md`. Decisions are in `docs/adr`; read them before touching Sync, the session task or the elevator.
 
+Tickets are in `tickets/rust-rewrite/issues`. Whenever a ticket is finished, check its boxes, set its `Status` to `completed`, add what the next agent should know as a `Note:`, and move it to `issues/completed`. Pick any ticket whose blockers are completed. `ready-for-human` tickets are for me.
+
 Prefer direct file edits over passive analysis or read-only stalling.
 
 Never edit `Cargo.toml` files to add dependencies. Use `cargo add` always.
@@ -20,6 +22,6 @@ Review the diff of `golden.tsv`: every changed line must be explained by your ch
 
 Emulator changes must be tried on a running emulator with `cargo run --release -p stardisplay-emulator --example probe <rom>`.
 
-Before finishing a step, these must be green: `cargo test --workspace`, `cargo clippy --workspace --all-targets`, `cargo fmt --check` and `cargo check --workspace --target x86_64-pc-windows-gnu`.
+Before finishing a ticket, these must be green: `cargo test --workspace`, `cargo clippy --workspace --all-targets`, `cargo fmt --check` and `cargo check --workspace --target x86_64-pc-windows-gnu`.
 
-Feel free to make commits as you go when steps are completed.
+Feel free to make commits as you go when tickets are completed.
