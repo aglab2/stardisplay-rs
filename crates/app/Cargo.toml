@@ -1,0 +1,13 @@
+[package]
+name = "stardisplay"
+description = "Shows collected stars while playing Super Mario 64 hacks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+directories = "6"
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11"] }
+stardisplay-core = { path = "../core" }
+stardisplay-emulator = { path = "../emulator" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
