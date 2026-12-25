@@ -6,8 +6,9 @@ use std::time::Duration;
 use reqwest::{Client, Url};
 use stardisplay_core::layout::{Layout, LayoutError};
 
+use crate::web;
+
 const REPOSITORY: &str = "https://raw.githubusercontent.com/StarDisplayLayouts/layouts/HEAD/";
-const USER_AGENT: &str = "star-display";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SIZE: usize = 16 << 20;
 
@@ -105,19 +106,12 @@ impl Layouts {
     async fn fetch(&self, name: &str) -> Result<Option<(String, Layout)>, DownloadError> {
         let mut url = self.repository.clone();
         url.path_segments_mut().expect("the address has a path").pop_if_empty().push(name);
-        let client = Client::builder().user_agent(USER_AGENT).timeout(TIMEOUT).build()?;
-        let mut response = client.get(url).send().await?;
+        let client = Client::builder().user_agent(web::USER_AGENT).timeout(TIMEOUT).build()?;
+        let response = client.get(url).send().await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        response = response.error_for_status()?;
-        let mut data = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            data.extend_from_slice(&chunk);
-            if data.len() > MAX_SIZE {
-                return Err(DownloadError::TooLarge);
-            }
-        }
+        let data = web::read(response.error_for_status()?, MAX_SIZE).await?.ok_or(DownloadError::TooLarge)?;
         let text = String::from_utf8(data)?;
         let layout = Layout::parse(&text)?;
         Ok(Some((text, layout)))
@@ -221,15 +215,17 @@ mod tests {
         let mut layouts = Layouts::new(&folder.0);
         let (url, server) = serve("200 OK", jsml(5));
         layouts.repository = url;
-        let layout = layouts.clone().download("Build#3313 V0.3 100%?".to_owned()).await.unwrap();
+        let (mark, encoded) = if cfg!(windows) { ("", "") } else { ("?", "%3f") };
+        let name = format!("Build#3313 V0.3 100%{mark}");
+        let layout = layouts.clone().download(name.clone()).await.unwrap();
         assert_eq!(layout.stars_shown, 5);
-        assert_eq!(layouts.load("Build#3313 V0.3 100%?"), Ok(Some(layout)));
+        assert_eq!(layouts.load(&name), Ok(Some(layout)));
         assert_eq!(fs::read_dir(&layouts.downloaded).unwrap().count(), 1);
         assert!(!layouts.own.exists());
 
         let request = server.join().unwrap().to_ascii_lowercase();
         let mut lines: Vec<_> = request.lines().filter(|line| !line.is_empty()).collect();
-        assert_eq!(lines.remove(0), "get /layouts/build%233313%20v0.3%20100%25%3f.jsml http/1.1");
+        assert_eq!(lines.remove(0), format!("get /layouts/build%233313%20v0.3%20100%25{encoded}.jsml http/1.1"));
         lines.retain(|line| !line.starts_with("host: 127.0.0.1"));
         lines.sort();
         assert_eq!(lines, ["accept: */*", "user-agent: star-display"]);

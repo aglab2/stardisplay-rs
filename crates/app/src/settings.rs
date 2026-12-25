@@ -12,6 +12,7 @@ pub struct Settings {
     pub display: Options,
     pub background: Extra,
     pub font: Extra,
+    pub skipped_version: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

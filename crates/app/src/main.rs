@@ -8,6 +8,8 @@ mod painter;
 mod session;
 mod settings;
 mod sync;
+mod update;
+mod web;
 mod window;
 
 use std::time::Duration;
@@ -28,6 +30,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let folders = ProjectDirs::from("", "", "stardisplay").ok_or("the home folder is unknown")?;
+    update::remove_old_version();
     let layouts = Layouts::new(folders.data_dir());
     let runtime = runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let settings_path = folders.config_dir().join("settings.json");

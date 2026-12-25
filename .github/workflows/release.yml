@@ -1,0 +1,57 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+  linux:
+    needs: [checks, version]
+    # The oldest runner, since the program needs at least the glibc it was built with
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - run: cargo build --locked --release -p stardisplay -p stardisplay-elevator
+      - run: tools/release/licenses.sh LICENSES.html
+      - run: tools/release/package-linux.sh target/release LICENSES.html stardisplay-linux-x64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            stardisplay-linux-x64.tar.gz
+            LICENSES.html
+  windows:
+    needs: [checks, version]
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --locked --release -p stardisplay --target x86_64-pc-windows-msvc
+      - run: cp target/x86_64-pc-windows-msvc/release/stardisplay.exe stardisplay-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: stardisplay-windows-x64.exe
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes stardisplay-windows-x64.exe stardisplay-linux-x64.tar.gz LICENSES.html
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -19,3 +19,4 @@
 - [ ] **Recolor:** after recoloring, C# keeps the old color for the extra star of Layouts without their own. We recolor it too. Keep?
 - [ ] **Room and another Hack:** C# keeps sharing after another Hack is loaded, so one Hack's stars end up in the save of the other. Ours pauses until the Room's Hack is back. Keep?
 - [ ] **RetroAchievements hardcore:** C# reads Luna's hardcore flags (`0x800000`, `0x800010` after RAM) and never uses them. Should editing, warps and Sync be off in hardcore mode?
+- [ ] **First release:** push to https://github.com/aglab2/stardisplay-rs and tag `v0.1.0`. The workflows have never run on GitHub (ticket 15).

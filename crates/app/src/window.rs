@@ -10,12 +10,15 @@ use stardisplay_core::levels;
 use stardisplay_core::scene::{self, Input, Scene};
 use tokio::sync::{oneshot, watch};
 
-use crate::dialogs::{FlagsEditor, LineEditor, Recolor, WarpWindow, ask, child_window, sync_window};
+use crate::dialogs::{
+    FlagsEditor, LineEditor, Recolor, UpdateAnswer, WarpWindow, ask, ask_update, child_window, sync_window,
+};
 use crate::files::Files;
 use crate::painter::{self, Painter};
 use crate::session::{Command, Display, State, Target};
 use crate::settings::{self, Extra, Settings};
 use crate::sync::Address;
+use crate::update::{self, Release};
 
 pub const DEFAULT_SIZE: Vec2 = vec2(360.0, 460.0);
 const DEFAULT_STARS_SHOWN: u8 = 7;
@@ -53,6 +56,8 @@ pub struct Window {
     mode: Mode,
     line_editor: Option<LineEditor>,
     recolor: Option<Recolor>,
+    update: Option<Release>,
+    found_update: Option<oneshot::Receiver<Release>>,
     asks_overwrite: bool,
     asks_complete: Option<Target>,
     flags_editor: Option<FlagsEditor>,
@@ -91,6 +96,8 @@ impl Window {
             mode: Mode::default(),
             line_editor: None,
             recolor: None,
+            update: None,
+            found_update: None,
             asks_overwrite: false,
             asks_complete: None,
             flags_editor: None,
@@ -106,7 +113,45 @@ impl Window {
         let before = window.settings.clone();
         window.apply_files(ctx);
         window.save_settings(&before);
+        window.look_for_update(ctx);
         window
+    }
+
+    fn look_for_update(&mut self, ctx: &Context) {
+        let (sender, receiver) = oneshot::channel();
+        self.found_update = Some(receiver);
+        let (ctx, skipped) = (ctx.clone(), self.settings.skipped_version.clone());
+        self.files.runtime.spawn(async move {
+            if let Some(release) = update::check(skipped).await {
+                let _ = sender.send(release);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn offer_update(&mut self, ctx: &Context) {
+        if let Some(Ok(release)) = self.found_update.as_mut().map(oneshot::Receiver::try_recv) {
+            (self.update, self.found_update) = (Some(release), None);
+        }
+        let Some(release) = &self.update else { return };
+        match ask_update(ctx, release) {
+            None => return,
+            Some(UpdateAnswer::NotNow) => {}
+            Some(UpdateAnswer::Skip) => self.settings.skipped_version = release.version.clone(),
+            Some(UpdateAnswer::Update) => {
+                let (ctx, release, notices) = (ctx.clone(), release.clone(), self.files.notices.clone());
+                self.files.runtime.spawn(async move {
+                    let page = release.page.clone();
+                    match update::install(release).await {
+                        Ok(()) => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Close),
+                        Err(error) => {
+                            notices.send_replace(format!("The update failed: {error}\nYou can get it from {page}"));
+                        }
+                    }
+                });
+            }
+        }
+        self.update = None;
     }
 
     fn apply_files(&mut self, ctx: &Context) {
@@ -366,6 +411,7 @@ impl Window {
         if self.recolor.as_mut().is_some_and(|recolor| recolor.show(ctx, &self.files)) {
             self.recolor = None;
         }
+        self.offer_update(ctx);
         if self.show_sync {
             self.show_sync = !sync_window(ctx, &mut self.address, &self.files);
         }
@@ -468,7 +514,8 @@ impl Window {
             }
             ui.separator();
             if ui.button("Load Default").clicked() {
-                self.settings = Settings::default();
+                let skipped_version = std::mem::take(&mut self.settings.skipped_version);
+                self.settings = Settings { skipped_version, ..Settings::default() };
             }
         });
         if let Some(picking) = wanted {

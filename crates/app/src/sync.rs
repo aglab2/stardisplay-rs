@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
+use crate::web;
+
 const POLL_SECONDS: &str = "10";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -220,14 +222,8 @@ impl Link {
         if let Some(since) = since {
             url.query_pairs_mut().append_pair("since_time", &since.to_string());
         }
-        let mut reply = self.request(self.client.get(url)).await?;
-        let mut data = Vec::new();
-        while let Some(chunk) = reply.chunk().await? {
-            data.extend_from_slice(&chunk);
-            if data.len() > MAX_REPLY {
-                return Err(SyncError::NotAServer);
-            }
-        }
+        let reply = self.request(self.client.get(url)).await?;
+        let data = web::read(reply, MAX_REPLY).await?.ok_or(SyncError::NotAServer)?;
         let reply: Reply = serde_json::from_slice(&data).map_err(|_| SyncError::NotAServer)?;
         match reply {
             Reply { error: Some(error), .. } => Err(SyncError::Reported(error)),

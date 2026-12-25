@@ -1,6 +1,6 @@
 use eframe::egui::{
-    Button, CentralPanel, ColorImage, ComboBox, Context, DragValue, Grid, Image, Slider, TextEdit, TextureHandle,
-    TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, vec2,
+    Button, CentralPanel, ColorImage, ComboBox, Context, DragValue, Grid, Image, ScrollArea, Slider, TextEdit,
+    TextureHandle, TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, vec2,
 };
 use stardisplay_core::edit::{SaveEdit, Warp};
 use stardisplay_core::icon::Icon;
@@ -9,6 +9,7 @@ use stardisplay_core::layout::{Course, Icons, Layout, Line, Side, StarData};
 use crate::files::Files;
 use crate::session::{Command, Display, Target};
 use crate::sync::{Address, Status};
+use crate::update::Release;
 
 #[rustfmt::skip]
 const FLAGS: [[&str; 8]; 3] = [
@@ -264,6 +265,34 @@ pub fn sync_window(ctx: &Context, address: &mut Address, files: &Files) -> bool 
             Status::Disconnected(error) => format!("Not connected, trying again: {error}"),
         });
     })
+}
+
+pub enum UpdateAnswer {
+    Update,
+    NotNow,
+    Skip,
+}
+
+pub fn ask_update(ctx: &Context, release: &Release) -> Option<UpdateAnswer> {
+    let mut answer = None;
+    let closed = child_window(ctx, "update", "Update", vec2(420.0, 300.0), |ui| {
+        ui.label(format!("Star Display {} is available!", release.version));
+        ui.separator();
+        ScrollArea::vertical().max_height(190.0).auto_shrink(false).show(ui, |ui| ui.label(release.changes()));
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Update").clicked() {
+                answer = Some(UpdateAnswer::Update);
+            }
+            if ui.button("Not now").clicked() {
+                answer = Some(UpdateAnswer::NotNow);
+            }
+            if ui.button("Skip this version").clicked() {
+                answer = Some(UpdateAnswer::Skip);
+            }
+        });
+    });
+    answer.or(closed.then_some(UpdateAnswer::NotNow))
 }
 
 pub struct Recolor {
