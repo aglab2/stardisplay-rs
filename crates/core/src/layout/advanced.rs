@@ -172,6 +172,10 @@ mod tests {
         .unwrap();
         let stars: Vec<_> = layout.star_data().map(|s| (s.offset, s.mask)).collect();
         assert_eq!(stars, [(8, 31), (12, 127), (36, 1)]);
+        assert_eq!(layout.arrangement, Arrangement::ParallelLauncher);
+        assert_eq!(layout.format, SaveFormat::default());
+        assert_eq!(layout.fitted().star_total(), layout.star_total());
+        assert_eq!(Layout::parse(&layout.to_text()).unwrap(), layout);
     }
 
     #[test]
