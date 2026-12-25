@@ -8,7 +8,7 @@
 
 - [ ] The file is cleared when the game timer is between 60 and 200, as in `MemoryManager.DeleteStars`
 - [ ] If writing fails, the option turns itself off and says so
-- [ ] The user has decided what happens on decomp Hacks (ticket 18)
+- [ ] It works on decomp Hacks too, clearing only on a reset. How to notice a reset there is open (ticket 18)
 - [ ] Tested in the core without an emulator
 
-Note: on decomp Hacks the C# code skips the timer check, so it clears the file at every redraw. That looks like a bug.
+Note: on decomp Hacks the C# code skips the timer check, so it clears the file at every redraw. That looks like a bug: a star would be wiped right after it is collected. The user wants decomp Hacks supported. The file's size is known from `SaveLocation`, but the timer address is not valid there.

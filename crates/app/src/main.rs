@@ -14,18 +14,21 @@ use stardisplay_core::scene::Intro;
 use tokio::runtime;
 use tokio::sync::{mpsc, watch};
 
+use crate::layouts::Layouts;
 use crate::window::{DEFAULT_SIZE, Window};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let folders = ProjectDirs::from("", "", "stardisplay").ok_or("the home folder is unknown")?;
-    let layouts = folders.data_dir().join("layouts");
-    let runtime = runtime::Builder::new_multi_thread().worker_threads(1).enable_time().build()?;
+    let layouts = Layouts::new(folders.data_dir());
+    let runtime = runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let (command_sender, commands) = mpsc::unbounded_channel();
     let (state_sender, states) = watch::channel(Intro::default().into());
 
-    runtime.spawn(session::run(move |states: &_| attach::attach(&layouts, states), commands, state_sender));
+    let source = layouts.clone();
+    let download = move |rom_name| source.clone().download(rom_name);
+    runtime.spawn(session::run(move |states: &_| attach::attach(&layouts, states), download, commands, state_sender));
 
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()

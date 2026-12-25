@@ -58,19 +58,21 @@ pub struct Session<M> {
     rom: Rom,
     rom_checksum: u16,
     layout: Arc<Layout>,
+    missing_layout: Option<String>,
     window: Window,
     last_star: LastStar,
     totals: Option<((u8, u8, u8), Totals)>,
 }
 
 impl<M: N64Memory> Session<M> {
-    pub fn new(memory: M, location: SaveLocation, rom: Rom, rom_checksum: u16, layout: Layout) -> Self {
+    pub fn new(memory: M, location: SaveLocation, rom: Rom, rom_checksum: u16, layout: Option<Layout>) -> Self {
         Self {
+            missing_layout: layout.is_none().then(|| rom.name()),
             memory,
             location,
             rom,
             rom_checksum,
-            layout: Arc::new(layout),
+            layout: Arc::new(layout.unwrap_or_default()),
             window: Window { first_row: 0, rows: Options::default().max_rows },
             last_star: LastStar::default(),
             totals: None,
@@ -106,14 +108,26 @@ impl<M: N64Memory> Session<M> {
         Collectables::new(play, totals)
     }
 
+    fn use_layout(&mut self, layout: Layout) {
+        self.layout = Arc::new(layout);
+        self.last_star.reset();
+        self.scroll(0);
+    }
+
     fn scroll(&mut self, rows: i32) {
         let end = self.layout.height().saturating_sub(self.window.rows);
         self.window.first_row = self.window.first_row.saturating_add_signed(rows as isize).min(end);
     }
 }
 
-pub async fn run<M, A>(attach: A, mut commands: mpsc::UnboundedReceiver<Command>, states: watch::Sender<State>)
-where
+pub async fn run<M, A, D, F>(
+    attach: A,
+    download: D,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    states: watch::Sender<State>,
+) where
+    D: Fn(String) -> F,
+    F: Future<Output = Option<Layout>>,
     M: N64Memory + Send + 'static,
     A: Fn(&watch::Sender<State>) -> Option<Session<M>> + Clone + Send + 'static,
 {
@@ -123,6 +137,15 @@ where
             session = search(&attach, &states) => session,
             () = wait_for_close(&mut commands, &mut slot) => return,
         };
+        let download = session.missing_layout.take().map(&download);
+        let mut downloading = download.is_some();
+        let downloaded = async {
+            match download {
+                Some(download) => download.await,
+                None => None,
+            }
+        };
+        tokio::pin!(downloaded);
         let mut ticks = interval(TICK);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -132,6 +155,13 @@ where
                     Ok(None) => {}
                     Err(_) => break,
                 },
+                layout = &mut downloaded, if downloading => {
+                    downloading = false;
+                    if let Some(layout) = layout {
+                        session.use_layout(layout);
+                        ticks.reset_immediately();
+                    }
+                }
                 command = commands.recv() => {
                     match command {
                         Some(Command::PickFile(picked)) => slot = picked,
@@ -208,7 +238,7 @@ mod tests {
             self.0.lock().unwrap().as_mut().unwrap().insert(addr, value);
         }
 
-        fn attach(&self) -> Option<Session<Self>> {
+        fn attach(&self, layout: Option<Layout>) -> Option<Session<Self>> {
             self.0.lock().unwrap().as_ref()?;
             let location = SaveLocation {
                 buffer: SAVES,
@@ -217,7 +247,7 @@ mod tests {
                 code_addr: CODE,
                 code: vec![0xc0de],
             };
-            Some(Session::new(self.clone(), location, Rom::new(Vec::new()), 0, Layout::default()))
+            Some(Session::new(self.clone(), location, Rom::new(Vec::new()), 0, layout))
         }
     }
 
@@ -245,11 +275,19 @@ mod tests {
 
     impl App {
         fn start() -> Self {
+            Self::start_with(Some(Layout::default()), |_| async { panic!("nothing to download") })
+        }
+
+        fn start_with<D, F>(layout: Option<Layout>, download: D) -> Self
+        where
+            D: Fn(String) -> F + Send + 'static,
+            F: Future<Output = Option<Layout>> + Send + 'static,
+        {
             let game = Game::new();
             let (commands, receiver) = mpsc::unbounded_channel();
             let (sender, states) = watch::channel(Intro::default().into());
             let attached = game.clone();
-            let task = tokio::spawn(run(move |_: &_| attached.attach(), receiver, sender));
+            let task = tokio::spawn(run(move |_: &_| attached.attach(layout.clone()), download, receiver, sender));
             Self { game, commands: Some(commands), states, task }
         }
 
@@ -330,9 +368,41 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_default_layout_is_shown_until_the_download_is_done() {
+        let mut app = App::start_with(None, |_| async {
+            sleep(Duration::from_secs(5)).await;
+            Some(Layout { stars_shown: 5, ..Layout::default() })
+        });
+        assert_eq!(*app.wait(|_| true).await.layout, Layout::default());
+        app.game.set(SAVES + FIRST_COURSE, 0x0100_0000);
+        let waiting = app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        assert_eq!(*waiting.layout, Layout::default());
+        app.wait(|display| display.layout.stars_shown == 5).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_download_is_tried_again_only_in_the_next_session() {
+        let tries = Arc::new(Mutex::new(0));
+        let counted = tries.clone();
+        let mut app = App::start_with(None, move |_| {
+            *counted.lock().unwrap() += 1;
+            async { None }
+        });
+        app.wait(|_| true).await;
+        sleep(Duration::from_secs(60)).await;
+        assert_eq!(*tries.lock().unwrap(), 1);
+        app.game.exit();
+        app.wait_for_intro().await;
+        app.game.start();
+        app.wait(|_| true).await;
+        sleep(TICK).await;
+        assert_eq!(*tries.lock().unwrap(), 2);
+    }
+
     #[test]
     fn scrolling_stops_at_both_ends() {
-        let mut session = Game::new().attach().unwrap();
+        let mut session = Game::new().attach(None).unwrap();
         session.window.rows = 10;
         let end = session.layout.height() - 10;
         session.scroll(3);
