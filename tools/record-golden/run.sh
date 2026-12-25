@@ -11,11 +11,14 @@ sm=$orig/StarManager; mi=$orig/MIPSInterpreter
     awk '/public .*(FixStarCount|WriteToFile|CompleteFile|GetEEPROMFileData|WriteWarp)\(/ { on = 1 } on { print } /^        }/ { on = 0 }'
   echo '} }'
 } > "$build/SaveWriter.cs"
+# The original blurs the outline with one neighbour counted twice and another left out
+sed 's/+ mr + br + bm + br;/+ mr + bl + bm + br;/' "$sm/ViewHelper/ImageProcessing.cs" > "$build/ImageProcessing.cs"
+grep -q 'mr + bl + bm + br;' "$build/ImageProcessing.cs"
 csc -nologo -nowarn:0168,0169,0414,0649,8632 -unsafe -out:"$build/rec.exe" \
   -r:"$build/Newtonsoft.Json.dll" -r:System.Drawing.dll -r:System.IO.Compression.dll -r:System.IO.Compression.FileSystem.dll -r:Facades/netstandard.dll \
   "$root"/tools/record-golden/{Stubs,Recorder}.cs "$build/SaveWriter.cs" \
   "$sm"/{LevelInfo,Managers/Manager,Managers/ROMManager}.cs \
-  "$sm"/ViewHelper/{LayoutDescriptionEx,LayoutAdvanced,ImageConverter,ImageProcessing,Color}.cs \
+  "$sm"/ViewHelper/{LayoutDescriptionEx,LayoutAdvanced,ImageConverter,Color}.cs "$build/ImageProcessing.cs" \
   "$mi"/{Converter,DecompManager,Types,Instruction,Decompiler,Memory,Interpreter}.cs >&2
 rec() { mono "$build/rec.exe" "$orig" "$@"; }
 out=$build/out; mkdir "$out"

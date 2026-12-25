@@ -519,9 +519,11 @@ impl CollectablesFit {
         let text = |n: u32| if n <= 2 { 100 } else { n.to_string().len() as i64 * 2 + 3 };
         let icons = |n: u32| n as i64 * 2;
         let width = |n: u32, as_icons: bool| if as_icons { icons(n) } else { text(n) };
-        // Red coins are missing from this check in the original too
-        let space =
-            if panels == 0 && secrets == 0 { 0 } else { (red_coins != 0) as i64 * 2 + (secrets != 0) as i64 * 2 - 2 };
+        let space = if red_coins + secrets + panels == 0 {
+            0
+        } else {
+            (red_coins != 0) as i64 * 2 + (secrets != 0) as i64 * 2 - 2
+        };
 
         let mut best = (i64::MIN, 0);
         for choice in 0..8 {

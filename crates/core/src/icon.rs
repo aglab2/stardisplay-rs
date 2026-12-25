@@ -205,9 +205,7 @@ fn blur(alpha: &[u32], width: usize, height: usize) -> Vec<u32> {
     for y in 1..bottom {
         for x in 1..right {
             let around = (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| at(x, y)));
-            // The original counts the upper left neighbour twice and leaves out the lower left
-            let sum = around.map(|i| alpha[i]).sum::<u32>() + alpha[at(x - 1, y - 1)] - alpha[at(x - 1, y + 1)];
-            out[at(x, y)] = sum / 9;
+            out[at(x, y)] = around.map(|i| alpha[i]).sum::<u32>() / 9;
         }
     }
     for (x, inner_x) in [(0, 1), (right, right - 1)] {
