@@ -11,3 +11,6 @@ eframe = { version = "0.38", default-features = false, features = ["glow", "wayl
 stardisplay-core = { path = "../core" }
 stardisplay-emulator = { path = "../emulator" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

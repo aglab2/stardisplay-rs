@@ -8,7 +8,7 @@ pub use jsml::LayoutError;
 const DEFAULT_STARS_SHOWN: u8 = 7;
 const HOLLOW_EDGE: i32 = 2;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub groups: Vec<Group>,
     pub format: SaveFormat,

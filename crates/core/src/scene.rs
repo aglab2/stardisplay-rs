@@ -7,6 +7,7 @@ const BASE_WIDTH: f32 = 360.0;
 const BASE_ROW: f32 = 23.0;
 const BASE_STAR: f32 = 20.0;
 const BOTTOM_MARGIN: f32 = 10.0;
+const INTRO_ROWS: f32 = 20.0;
 const COLLECTABLES_WIDTH: u32 = 30;
 const COLLECTABLES_PER_LINE: u32 = 8;
 
@@ -36,6 +37,7 @@ pub enum Sprite {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
     White,
+    Green,
     LightGreen,
     IndianRed,
     LightBlue,
@@ -137,7 +139,7 @@ struct Place {
     line: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LastStar {
     previous: Option<SaveFile>,
     last: Option<(Place, u8)>,
@@ -159,6 +161,43 @@ impl LastStar {
             }
         }
         self.previous = Some(save.clone());
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Intro {
+    pub emulator: bool,
+    pub hack: bool,
+    pub ready: bool,
+}
+
+impl Intro {
+    pub fn scene(self, font: FontMetrics, width: f32) -> Scene {
+        let scale = width / BASE_WIDTH;
+        let (row, star) = (BASE_ROW * scale, BASE_STAR * scale);
+        let size = font.size_to_fit(27.0, width - star);
+        let title = Item::Text {
+            text: "Welcome to Star Display!".to_owned(),
+            rect: Rect { x: 0.0, y: 0.0, w: width, h: row * 2.5 },
+            align: Align::Center,
+            size,
+            color: Color::White,
+        };
+        let steps = [
+            ("1) Run Emulator", self.emulator),
+            ("2) Load your hack", self.hack),
+            ("3) Let Star Display init", self.ready),
+            ("4) Enjoy!", self.emulator && self.hack && self.ready),
+        ];
+        let steps = steps.into_iter().zip(1..).map(|((text, done), step)| Item::Text {
+            text: text.to_owned(),
+            rect: Rect { x: star, y: row * 3.0 * step as f32, w: width - star, h: row * 2.0 },
+            align: Align::Left,
+            size,
+            color: if done { Color::Green } else { Color::White },
+        });
+        let height = (INTRO_ROWS * row).floor();
+        Scene { width, height, items: std::iter::once(title).chain(steps).collect() }
     }
 }
 
@@ -531,6 +570,21 @@ mod tests {
         let mut save = SaveFile::empty(0x70);
         save.toggle(offset, bits);
         save
+    }
+
+    #[test]
+    fn the_intro_turns_finished_steps_green() {
+        let green = |intro: Intro| {
+            let items = intro.scene(FONT, 360.0).items.into_iter().filter_map(|item| match item {
+                Item::Text { text, color: Color::Green, .. } => text.chars().next(),
+                _ => None,
+            });
+            items.collect::<String>()
+        };
+        assert_eq!(green(Intro::default()), "");
+        assert_eq!(green(Intro { emulator: true, ..Intro::default() }), "1");
+        assert_eq!(green(Intro { emulator: true, hack: true, ready: false }), "12");
+        assert_eq!(green(Intro { emulator: true, hack: true, ready: true }), "1234");
     }
 
     #[test]
