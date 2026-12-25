@@ -344,7 +344,7 @@ impl<'a> Painter<'a> {
             line += 1;
         }
         if options.show_star_count {
-            self.caption(line, format!("{:>3}/{:<3}", save.star_count(layout), layout.star_total()));
+            self.caption(line, format!("{}/{}", save.star_count(layout), layout.star_total()));
             line += 1;
         }
         if options.show_collectables {
@@ -651,7 +651,7 @@ mod tests {
         let scene = build(&input());
         assert_eq!(sprites(&scene, Sprite::MissingStar).len(), 182);
         assert_eq!(sprites(&scene, Sprite::CollectedStar), []);
-        assert!(texts(&scene).contains(&"  0/182"));
+        assert!(texts(&scene).contains(&"0/182"));
         assert_eq!(scene.height, 20.0 * 23.0 + 10.0);
     }
 
@@ -660,7 +660,7 @@ mod tests {
         let save = collected(12, 0b100);
         let scene = build(&Input { save: &save, ..input() });
         assert_eq!(sprites(&scene, Sprite::CollectedStar), [(60.0, 23.75)]);
-        assert!(texts(&scene).contains(&"  1/182"));
+        assert!(texts(&scene).contains(&"1/182"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use eframe::egui::{
     Button, CentralPanel, ColorImage, ComboBox, Context, DragValue, Grid, Image, ScrollArea, Slider, TextEdit,
-    TextureHandle, TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, vec2,
+    TextWrapMode, TextureHandle, TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, vec2,
 };
 use stardisplay_core::edit::{SaveEdit, Warp};
 use stardisplay_core::icon::Icon;
@@ -97,7 +97,7 @@ impl LineEditor {
 
     pub fn show(&mut self, ctx: &Context, files: &Files) -> bool {
         let mut done = false;
-        let closed = child_window(ctx, "line editor", "Edit Line", vec2(330.0, 330.0), |ui| {
+        let closed = child_window(ctx, "line editor", "Edit Line", vec2(330.0, 250.0), |ui| {
             ui.add(TextEdit::singleline(&mut self.course.label).desired_width(f32::INFINITY));
             ui.checkbox(&mut self.text_only, "Text Only");
             ui.add_enabled_ui(!self.text_only, |ui| self.course_fields(ui));
@@ -185,15 +185,19 @@ impl FlagsEditor {
 
     pub fn show(&mut self, ctx: &Context, files: &Files) -> bool {
         let mut done = false;
-        let closed = child_window(ctx, "flags", "Flags", vec2(700.0, 300.0), |ui| {
-            ui.columns(3, |columns| {
-                for ((ui, names), byte) in columns.iter_mut().zip(FLAGS).zip(&mut self.flags) {
-                    for (bit, name) in names.into_iter().enumerate() {
-                        let mut set = *byte & 1 << bit != 0;
-                        if ui.checkbox(&mut set, name).changed() {
-                            *byte ^= 1 << bit;
+        let closed = child_window(ctx, "flags", "Flags", vec2(830.0, 250.0), |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                for (names, byte) in FLAGS.into_iter().zip(&mut self.flags) {
+                    ui.vertical(|ui| {
+                        ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                        for (bit, name) in names.into_iter().enumerate() {
+                            let mut set = *byte & 1 << bit != 0;
+                            if ui.checkbox(&mut set, name).changed() {
+                                *byte ^= 1 << bit;
+                            }
                         }
-                    }
+                    });
                 }
             });
             ui.add_space(8.0);
@@ -214,7 +218,7 @@ pub struct WarpWindow {
 impl WarpWindow {
     pub fn show(&mut self, ctx: &Context) -> Option<bool> {
         let mut go = false;
-        let closed = child_window(ctx, "warp", "Warp To", vec2(260.0, 130.0), |ui| {
+        let closed = child_window(ctx, "warp", "Warp To", vec2(260.0, 110.0), |ui| {
             let known = DESTINATIONS.iter().find(|(_, level)| *level == self.warp.level);
             ComboBox::from_id_salt("level").selected_text(known.map_or("", |(name, _)| name)).show_ui(ui, |ui| {
                 for (name, level) in DESTINATIONS {
@@ -314,7 +318,7 @@ impl Recolor {
 
     pub fn show(&mut self, ctx: &Context, files: &Files) -> bool {
         let mut done = false;
-        let closed = child_window(ctx, "recolor", "Recolor", vec2(260.0, 260.0), |ui| {
+        let closed = child_window(ctx, "recolor", "Recolor", vec2(260.0, 225.0), |ui| {
             ui.vertical_centered(|ui| {
                 ui.add(Image::new(&self.preview).fit_to_exact_size(vec2(160.0, 160.0)));
                 if ui.add(Slider::new(&mut self.hue, 0.0..=1.0).text("Hue")).changed() {

@@ -487,7 +487,7 @@ impl Window {
         }
         let before = self.settings.clone();
         let mut wanted = None;
-        let closed = child_window(ctx, "settings", "Settings", vec2(360.0, 420.0), |ui| {
+        let closed = child_window(ctx, "settings", "Settings", vec2(360.0, 370.0), |ui| {
             let display = &mut self.settings.display;
             ui.checkbox(&mut display.show_collectables, "Show collectables");
             ui.checkbox(&mut display.compact_collectables, "Draw collectables minimized");

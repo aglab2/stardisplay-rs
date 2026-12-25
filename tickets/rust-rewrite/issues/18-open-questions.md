@@ -20,3 +20,5 @@
 - [ ] **Room and another Hack:** C# keeps sharing after another Hack is loaded, so one Hack's stars end up in the save of the other. Ours pauses until the Room's Hack is back. Keep?
 - [ ] **RetroAchievements hardcore:** C# reads Luna's hardcore flags (`0x800000`, `0x800010` after RAM) and never uses them. Should editing, warps and Sync be off in hardcore mode?
 - [ ] **First release:** push to https://github.com/aglab2/stardisplay-rs and tag `v0.1.0`. The workflows have never run on GitHub (ticket 15).
+- [x] **Star count:** C# pads it to `  2/182`, which centers the slash instead of the text. The user found that wrong, ours centers the text.
+- [ ] **Only collectables:** C# counts the totals down while measuring the height, then draws from what is left, such as `0/-4`. Seen when its drawing code was run under mono. Ours shows the real numbers. Keep?
