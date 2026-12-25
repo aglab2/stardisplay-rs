@@ -7,6 +7,7 @@ use stardisplay_core::icon::Icon;
 use stardisplay_core::layout::{Icons, Layout};
 use stardisplay_core::rom::Rom;
 use stardisplay_core::save::SaveFile;
+use stardisplay_emulator::Project64;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::spawn_blocking;
@@ -50,8 +51,10 @@ fn write_eeprom(path: &Path, save: &SaveFile, slot: u8) -> io::Result<()> {
     file.write_all(&save.export(slot, eeprom))
 }
 
-fn luna_folders() -> Vec<PathBuf> {
-    let roaming = if cfg!(windows) {
+fn luna_folders(project64: Project64) -> Vec<PathBuf> {
+    let roaming = if project64 == Project64::Linux {
+        std::env::home_dir().map(|home| home.join(".dows")).into_iter().collect()
+    } else if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from).into_iter().collect()
     } else {
         let home = std::env::home_dir().map(|home| home.join(".wine"));
@@ -152,7 +155,7 @@ impl Files {
     pub fn export_save(&self, display: &Display) {
         let (save, slot) = (display.save.clone(), display.target.slot);
         let name = format!("{}.eep", display.rom_name);
-        let folders = if display.project64 { luna_folders() } else { Vec::new() };
+        let folders = display.project64.map(luna_folders).unwrap_or_default();
         let letter = (b'A' + slot) as char;
         let known = folders.iter().map(|folder| folder.join(&name)).find(|path| path.is_file());
         let mut dialog = AsyncFileDialog::new()

@@ -15,6 +15,12 @@ use crate::scan::scan;
 use crate::system::Memory;
 pub use crate::system::{Process, find};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Project64 {
+    Windows,
+    Linux,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     #[error("the system does not allow reading the emulator's memory ({0})")]

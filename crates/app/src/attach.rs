@@ -18,7 +18,7 @@ pub fn attach(layouts: &Layouts, notices: &Notices, states: &watch::Sender<State
         return None;
     };
     intro.emulator = true;
-    let project64 = process.is_project64();
+    let project64 = process.project64();
     let console = match Console::open(process) {
         Ok(console) => console,
         Err(error) => {

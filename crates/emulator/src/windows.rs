@@ -18,8 +18,8 @@ use windows_sys::Win32::System::Threading::{
     SetPriorityClass,
 };
 
-use crate::OpenError;
 use crate::scan::{MIN_REGION, Region, join};
+use crate::{OpenError, Project64};
 
 const PROGRAMS: [&str; 6] = ["project64.exe", "project64d.exe", "mupen64.exe", "retroarch.exe", "rmg.exe", "ares.exe"];
 const RIGHTS: u32 =
@@ -55,8 +55,8 @@ pub fn find() -> Option<Process> {
 }
 
 impl Process {
-    pub fn is_project64(&self) -> bool {
-        self.program < 2
+    pub fn project64(&self) -> Option<Project64> {
+        (self.program < 2).then_some(Project64::Windows)
     }
 
     pub(crate) fn open(self) -> Result<(Memory, Vec<(u64, u64)>), OpenError> {

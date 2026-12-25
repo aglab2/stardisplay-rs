@@ -11,6 +11,7 @@ use stardisplay_core::rom::{Rom, Totals};
 use stardisplay_core::save::SaveFile;
 use stardisplay_core::scene::{Intro, LastStar, Options, Window};
 use stardisplay_core::snapshot::{self, Collectables, Play, Snapshot, SnapshotError};
+use stardisplay_emulator::Project64;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval, sleep};
 
@@ -74,7 +75,7 @@ pub struct Display {
     pub last_star: LastStar,
     pub first_row: usize,
     pub decomp: bool,
-    pub project64: bool,
+    pub project64: Option<Project64>,
     pub can_write: bool,
     pub delete_on_reset: bool,
 }
@@ -321,7 +322,7 @@ impl Desk {
 
 pub struct Session<M> {
     number: u64,
-    project64: bool,
+    project64: Option<Project64>,
     memory: M,
     location: SaveLocation,
     rom: Rom,
@@ -339,7 +340,7 @@ impl<M> Session<M> {
     pub fn new(memory: M, location: SaveLocation, rom: Rom, rom_checksum: u16, layout: Option<Layout>) -> Self {
         Self {
             number: 0,
-            project64: false,
+            project64: None,
             memory,
             location,
             rom_name: rom.name(),
@@ -354,7 +355,7 @@ impl<M> Session<M> {
         }
     }
 
-    pub fn in_project64(self, project64: bool) -> Self {
+    pub fn in_project64(self, project64: Option<Project64>) -> Self {
         Self { project64, ..self }
     }
 

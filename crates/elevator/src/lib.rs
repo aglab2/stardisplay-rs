@@ -36,6 +36,7 @@ pub fn identify(executable: &str, process_name: &str) -> Option<Emulator> {
         _ => {}
     }
     match executable.to_ascii_lowercase().as_str() {
+        "project64" => Some(Emulator::Project64),
         "mupen64plus" | "mupen64plus-gui" | "simple64-gui" => Some(Emulator::Mupen64),
         "retroarch" => Some(Emulator::RetroArch),
         "rmg" => Some(Emulator::Rmg),
@@ -119,6 +120,7 @@ mod tests {
         assert_eq!(identify("retroarch", "AppRun"), Some(Emulator::RetroArch));
         assert_eq!(identify("RetroArch-Linux-x86_64.AppImage", "RetroArch-Linux"), None);
         assert_eq!(identify("wine64-preloader", "Project64.exe"), Some(Emulator::Project64));
+        assert_eq!(identify("Project64", "Project64"), Some(Emulator::Project64));
         assert_eq!(identify("wine64-preloader", "explorer.exe"), None);
     }
 

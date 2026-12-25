@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use stardisplay_elevator::relay::{self, Relay};
 use stardisplay_elevator::{self as elevator, Emulator};
 
-use crate::OpenError;
 use crate::scan::{MIN_REGION, Region, join};
+use crate::{OpenError, Project64};
 
 const ELEVATOR_DIR: &str = "/usr/local/bin";
 
@@ -18,8 +18,13 @@ pub struct Process {
 }
 
 impl Process {
-    pub fn is_project64(&self) -> bool {
-        self.emulator == Emulator::Project64
+    pub fn project64(&self) -> Option<Project64> {
+        let native = || {
+            let executable = fs::read_link(format!("/proc/{}/exe", self.pid)).ok()?;
+            Some(executable.file_name()?.to_str()?.to_ascii_lowercase().starts_with("project64"))
+        };
+        (self.emulator == Emulator::Project64)
+            .then(|| if native() == Some(true) { Project64::Linux } else { Project64::Windows })
     }
 
     pub(crate) fn open(self) -> Result<(Memory, Vec<(u64, u64)>), OpenError> {
