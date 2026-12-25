@@ -1,5 +1,6 @@
 mod advanced;
 mod edit;
+mod fit;
 mod jsml;
 
 use crate::icon::Icon;
@@ -16,6 +17,14 @@ pub struct Layout {
     pub format: SaveFormat,
     pub icons: Icons,
     pub stars_shown: u8,
+    pub arrangement: Arrangement,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Arrangement {
+    #[default]
+    StarDisplay,
+    ParallelLauncher,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +57,10 @@ pub enum Side {
     Right,
     Top,
     Bottom,
+}
+
+impl Side {
+    pub(crate) const ALL: [Self; 4] = [Self::Top, Self::Left, Self::Right, Self::Bottom];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +140,13 @@ pub enum Row<'a> {
     Course(&'a Course),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Star {
+    pub byte: usize,
+    pub bit: u8,
+    pub column: u8,
+}
+
 impl Layout {
     pub fn parse(text: &str) -> Result<Self, LayoutError> {
         let mut layout = if text.contains("https://parallel-launcher.ca/layout/") {
@@ -138,15 +158,22 @@ impl Layout {
         Ok(layout)
     }
 
-    pub fn to_jsml(&self) -> String {
-        jsml::write(self)
+    pub fn to_text(&self) -> String {
+        match self.arrangement {
+            Arrangement::StarDisplay => jsml::write(self),
+            Arrangement::ParallelLauncher => advanced::write(self),
+        }
+    }
+
+    pub(crate) fn grouped_rows(&self, side: Side) -> impl Iterator<Item = (&Group, Row<'_>)> {
+        self.groups.iter().filter(move |group| group.side == side).flat_map(|group| {
+            let title = group.title.as_deref().map(Row::Title);
+            title.into_iter().chain(group.courses.iter().map(Row::Course)).map(move |row| (group, row))
+        })
     }
 
     pub fn rows(&self, side: Side) -> impl Iterator<Item = Row<'_>> {
-        self.groups.iter().filter(move |group| group.side == side).flat_map(|group| {
-            let title = group.title.as_deref().map(Row::Title);
-            title.into_iter().chain(group.courses.iter().map(Row::Course))
-        })
+        self.grouped_rows(side).map(|(_, row)| row)
     }
 
     pub fn courses_mut(&mut self, side: Side) -> impl Iterator<Item = &mut Course> {
@@ -154,12 +181,46 @@ impl Layout {
     }
 
     pub fn height(&self) -> usize {
-        self.rows(Side::Left).count().max(self.rows(Side::Right).count())
+        self.first_line(Side::Bottom) + self.rows(Side::Bottom).count()
+    }
+
+    pub(crate) fn first_line(&self, side: Side) -> usize {
+        let count = |side| self.rows(side).count();
+        match side {
+            Side::Top => 0,
+            Side::Left | Side::Right => count(Side::Top),
+            Side::Bottom => count(Side::Top) + count(Side::Left).max(count(Side::Right)),
+        }
     }
 
     pub fn star_data(&self) -> impl Iterator<Item = StarData> {
-        let courses = self.groups.iter().filter(|g| matches!(g.side, Side::Left | Side::Right));
-        courses.flat_map(|group| &group.courses).filter_map(Course::stars)
+        self.groups.iter().flat_map(|group| &group.courses).flat_map(|course| course.data.iter().copied())
+    }
+
+    pub(crate) fn stars_of(&self, course: &Course) -> Vec<Star> {
+        let shown = self.shown_mask();
+        let stars = course.data.iter().enumerate().flat_map(|(byte, data)| {
+            let bits = (0..8).filter(move |bit| data.mask & shown & 1 << bit != 0);
+            bits.map(move |bit| Star { byte, bit, column: bit })
+        });
+        match self.arrangement {
+            Arrangement::StarDisplay => stars.collect(),
+            Arrangement::ParallelLauncher => {
+                stars.enumerate().map(|(column, star)| Star { column: column as u8, ..star }).collect()
+            }
+        }
+    }
+
+    pub fn clicked(&self, course: &Course, column: Option<u8>) -> Vec<StarData> {
+        let mut clicked: Vec<StarData> = Vec::new();
+        for star in self.stars_of(course).iter().filter(|star| column.is_none_or(|column| star.column == column)) {
+            let (offset, mask) = (course.data[star.byte].offset, 1 << star.bit);
+            match clicked.iter_mut().find(|known| known.offset == offset) {
+                Some(known) => known.mask |= mask,
+                None => clicked.push(StarData { offset, mask }),
+            }
+        }
+        clicked
     }
 
     pub fn shown_mask(&self) -> u8 {
@@ -210,6 +271,7 @@ impl Default for Layout {
             format: SaveFormat::default(),
             icons: Icons::new(Icon::default(), false),
             stars_shown: DEFAULT_STARS_SHOWN,
+            arrangement: Arrangement::StarDisplay,
         }
     }
 }

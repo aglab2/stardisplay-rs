@@ -13,6 +13,7 @@ pub struct Settings {
     pub background: Extra,
     pub font: Extra,
     pub skipped_version: String,
+    pub fit_layouts: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,11 +1,9 @@
-use crate::layout::{Course, Layout, Row, Side};
+use crate::layout::{Arrangement, Course, Group, Layout, Row, Side, Star};
 use crate::levels;
+use crate::placement::{BASE_ROW, BASE_STAR, BASE_WIDTH, Place, Placed, Placement};
 use crate::save::SaveFile;
 use crate::snapshot::{Collectables, Progress};
 
-const BASE_WIDTH: f32 = 360.0;
-const BASE_ROW: f32 = 23.0;
-const BASE_STAR: f32 = 20.0;
 const BOTTOM_MARGIN: f32 = 10.0;
 const INTRO_ROWS: f32 = 20.0;
 const COLLECTABLES_WIDTH: u32 = 30;
@@ -108,7 +106,14 @@ impl FontMetrics {
     const PADDING: f32 = 1.0 / 3.0;
     const MAX_SIZE: f32 = 160.0 / 3.0;
 
-    fn size_to_fit(&self, chars: f32, width: f32) -> f32 {
+    pub(crate) fn width(&self, text: &str, size: f32) -> f32 {
+        match text.chars().count() {
+            0 => 0.0,
+            chars => (chars as f32 * self.advance + Self::PADDING) * size,
+        }
+    }
+
+    pub(crate) fn size_to_fit(&self, chars: f32, width: f32) -> f32 {
         (width / (chars * self.advance + Self::PADDING)).min(Self::MAX_SIZE)
     }
 }
@@ -120,30 +125,35 @@ pub struct Window {
 }
 
 impl Window {
-    fn view<'a>(self, layout: &'a Layout, side: Side) -> impl Iterator<Item = (usize, Row<'a>)> {
-        layout.rows(side).skip(self.first_row).take(self.rows).enumerate()
+    pub(crate) fn view(self, layout: &Layout) -> impl Iterator<Item = (Place, usize, &Group, Row<'_>)> {
+        Side::ALL.into_iter().flat_map(move |side| {
+            let first = layout.first_line(side);
+            layout.grouped_rows(side).enumerate().filter_map(move |(index, (group, row))| {
+                let line = (first + index).checked_sub(self.first_row).filter(|line| *line < self.rows)?;
+                Some((Place { side, line }, index, group, row))
+            })
+        })
     }
 
     fn courses(self, layout: &Layout) -> impl Iterator<Item = (Place, &Course)> {
-        [Side::Left, Side::Right].into_iter().flat_map(move |side| {
-            self.view(layout, side).filter_map(move |(line, row)| match row {
-                Row::Course(course) => Some((Place { right: side == Side::Right, line }, course)),
-                Row::Title(_) => None,
-            })
+        self.view(layout).filter_map(|(place, _, _, row)| match row {
+            Row::Course(course) => Some((place, course)),
+            Row::Title(_) => None,
         })
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Place {
-    right: bool,
-    line: usize,
+struct NewStars {
+    place: Place,
+    byte: usize,
+    bits: u8,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LastStar {
     previous: Option<SaveFile>,
-    last: Option<(Place, u8)>,
+    last: Option<NewStars>,
 }
 
 impl LastStar {
@@ -154,10 +164,13 @@ impl LastStar {
     pub fn update(&mut self, layout: &Layout, window: Window, save: &SaveFile) {
         if let Some(previous) = &self.previous {
             for (place, course) in window.courses(layout) {
-                let Some(stars) = course.stars() else { continue };
-                let (old, new) = (previous.byte(stars.offset), save.byte(stars.offset));
-                if old != new {
-                    self.last = Some((place, new & !old & stars.mask));
+                for (byte, stars) in course.data.iter().enumerate() {
+                    let (old, new) = (previous.byte(stars.offset), save.byte(stars.offset));
+                    let bits = new & !old & stars.mask;
+                    // Star Display's own layouts forget the last star when a byte changes outside of the mask, as in C#
+                    if bits != 0 || old != new && layout.arrangement == Arrangement::StarDisplay {
+                        self.last = Some(NewStars { place, byte, bits });
+                    }
                 }
             }
         }
@@ -223,18 +236,9 @@ pub struct Hit {
     pub star: Option<u8>,
 }
 
-pub fn hit(layout: &Layout, window: Window, width: f32, x: f32, y: f32) -> Option<Hit> {
-    if !(0.0..width).contains(&x) || y < 0.0 {
-        return None;
-    }
-    let scale = width / BASE_WIDTH * 7.0 / layout.stars_shown.max(1) as f32;
-    let line = (y / (BASE_ROW * scale)) as usize;
-    let right = x >= width / 2.0;
-    let column = ((x - if right { width / 2.0 } else { 0.0 }) / (BASE_STAR * scale)) as u8;
-    let row = window.first_row + line;
-    let side = if right { Side::Right } else { Side::Left };
-    let inside = line < window.rows && row < layout.height() && column <= layout.stars_shown;
-    inside.then_some(Hit { side, row, star: column.checked_sub(1) })
+pub fn hit(layout: &Layout, window: Window, font: FontMetrics, width: f32, x: f32, y: f32) -> Option<Hit> {
+    let (placed, star) = Placement::new(layout, window, font, width).at(x, y)?;
+    Some(Hit { side: placed.place.side, row: placed.index, star })
 }
 
 pub fn build(input: &Input) -> Scene {
@@ -247,44 +251,29 @@ pub fn build(input: &Input) -> Scene {
 
 struct Painter<'a> {
     input: &'a Input<'a>,
+    placement: Placement<'a>,
     window: Window,
     row: f32,
     star: f32,
     gap: f32,
-    label_size: f32,
     count_size: f32,
-    caption_size: f32,
     items: Vec<Item>,
 }
 
 impl<'a> Painter<'a> {
     fn new(input: &'a Input<'a>) -> Self {
-        let columns = 7.0 / input.layout.stars_shown.max(1) as f32;
-        let scale = input.width / BASE_WIDTH * columns;
-        let (row, star) = (BASE_ROW * scale, BASE_STAR * scale);
+        let window = Window { first_row: input.first_row, rows: input.options.max_rows };
+        let placement = Placement::new(input.layout, window, input.font, input.width);
+        let (row, star) = (placement.row, placement.star);
         Self {
             input,
-            window: Window { first_row: input.first_row, rows: input.options.max_rows },
+            placement,
+            window,
             row,
             star,
             gap: (row - star) / 4.0,
-            label_size: input.font.size_to_fit(2.0, star),
             count_size: (star / input.font.line_height).min(FontMetrics::MAX_SIZE),
-            caption_size: input.font.size_to_fit(27.0, (input.width - star) * columns),
             items: Vec::new(),
-        }
-    }
-
-    fn side_x(&self, place: Place) -> f32 {
-        if place.right { self.input.width / 2.0 } else { 0.0 }
-    }
-
-    fn label_rect(&self, place: Place) -> Rect {
-        Rect {
-            x: self.side_x(place),
-            y: place.line as f32 * self.row,
-            w: (self.input.width - self.star) / 2.0,
-            h: self.row,
         }
     }
 
@@ -296,45 +285,58 @@ impl<'a> Painter<'a> {
         self.items.push(Item::Text { text: text.into(), rect, align, size, color });
     }
 
-    fn stars(&mut self, sprite: Sprite, place: Place, bits: u8, gap: f32) {
-        for column in (0..8).filter(|column| bits & self.input.layout.shown_mask() & 1 << column != 0) {
-            let x = self.side_x(place) + (column + 1) as f32 * self.star;
-            self.sprite(sprite, x, place.line as f32 * self.row + gap);
+    fn stars(&mut self, sprite: Sprite, placed: Placed, course: &Course, gap: f32, drawn: impl Fn(Star) -> bool) {
+        for star in self.input.layout.stars_of(course).into_iter().filter(|star| drawn(*star)) {
+            self.sprite(sprite, placed.stars_x + star.column as f32 * self.star, placed.text.y + gap);
         }
+    }
+
+    fn courses(&self) -> Vec<(Placed<'a>, &'a Course)> {
+        self.placement.courses().collect()
     }
 
     fn display(&mut self) -> usize {
         let Input { layout, save, options, .. } = *self.input;
         let window = self.window;
+        let (gap, label_size) = (self.gap, self.placement.label_size);
+        let courses = self.courses();
+        let collected = |course: &Course, star: Star| save.collected(course.data[star.byte]) & 1 << star.bit != 0;
         self.current_course();
         self.items.push(Item::Background);
 
-        for side in [Side::Left, Side::Right] {
-            for (line, row) in window.view(layout, side) {
-                self.base_row(Place { right: side == Side::Right, line }, row);
+        for placed in self.placement.rows.clone() {
+            let text = match placed.row {
+                Row::Title(title) => title,
+                Row::Course(course) => &course.label,
+            };
+            self.text(text, placed.text, placed.align, label_size, Color::White);
+            if let Row::Course(course) = placed.row {
+                self.stars(Sprite::MissingStar, placed, course, gap, |_| true);
             }
         }
         if options.highlight_labels {
-            for (place, course) in window.courses(layout) {
+            for (placed, course) in &courses {
                 if save.collected(course.highlight) != 0 {
-                    self.text(&course.label, self.label_rect(place), Align::Left, self.label_size, Color::LightGreen);
+                    self.text(&course.label, placed.text, placed.align, label_size, Color::LightGreen);
                 }
             }
         }
         if options.show_last_star
-            && let Some((place, bits)) = self.input.last_star.last
+            && let Some(new) = self.input.last_star.last
+            && let Some((placed, course)) = courses.iter().find(|(placed, _)| placed.place == new.place)
         {
-            self.stars(Sprite::Outline, place, bits, 0.0);
+            let is_new = |star: Star| star.byte == new.byte && new.bits & 1 << star.bit != 0;
+            self.stars(Sprite::Outline, *placed, course, 0.0, is_new);
         }
-        for (place, course) in window.courses(layout) {
+        for (placed, course) in &courses {
             let sprite = if course.extra_icon { Sprite::ExtraStar } else { Sprite::CollectedStar };
-            self.stars(sprite, place, save.collected(course.stars().unwrap_or_default()), self.gap);
+            self.stars(sprite, *placed, course, gap, |star| collected(course, star));
         }
         if let Some(others) = self.input.others {
-            for (place, course) in window.courses(layout) {
-                let stars = course.stars().unwrap_or_default();
-                let theirs = others.get(stars.offset as usize).copied().unwrap_or(0);
-                self.stars(Sprite::OtherPlayerStar, place, theirs & stars.mask, self.gap);
+            for (placed, course) in &courses {
+                let theirs = |star: Star| others.get(course.data[star.byte].offset as usize).copied().unwrap_or(0);
+                let has = |star: Star| theirs(star) & 1 << star.bit != 0;
+                self.stars(Sprite::OtherPlayerStar, *placed, course, gap, has);
             }
         }
 
@@ -354,42 +356,29 @@ impl<'a> Painter<'a> {
         line
     }
 
-    fn base_row(&mut self, place: Place, row: Row) {
-        let mut rect = self.label_rect(place);
-        match row {
-            Row::Title(title) => {
-                rect.x += self.star / 2.0;
-                self.text(title, rect, Align::Left, self.label_size, Color::White);
-            }
-            Row::Course(course) => {
-                self.text(&course.label, rect, Align::Left, self.label_size, Color::White);
-                self.stars(Sprite::MissingStar, place, course.stars().unwrap_or_default().mask, self.gap);
-            }
-        }
-    }
-
     fn caption(&mut self, line: usize, text: String) {
         let rect = Rect { x: 0.0, y: line as f32 * self.row, w: self.input.width, h: self.row };
-        self.text(text, rect, Align::Center, self.caption_size, Color::White);
+        self.text(text, rect, Align::Center, self.placement.caption_size, Color::White);
     }
 
     fn current_course(&mut self) {
         let Some(level) = self.input.level.and_then(levels::by_id) else { return };
-        let mut courses = self.window.courses(self.input.layout);
-        let here = courses.find(|(_, course)| course.stars().is_some_and(|s| s.offset == level.save_offset));
-        let Some((place, course)) = here else { return };
-        let Rect { x, y, .. } = self.label_rect(place);
+        let mut courses = self.placement.courses();
+        let here = courses.find(|(_, course)| course.data.iter().any(|stars| stars.offset == level.save_offset));
+        let Some((placed, course)) = here else { return };
+        let Rect { y, .. } = placed.text;
         self.items.push(if course.label.is_empty() {
+            let x = placed.stars_x - self.star;
             let size = self.star / 5.0;
             let rect = Rect { x: x + self.star * 0.4, y: y + self.row * 0.4, w: size, h: size };
             Item::Fill { rect, color: Color::Gold }
         } else {
             Item::TextFrame {
                 text: course.label.clone(),
-                x: x + self.gap,
+                x: placed.text.x + self.gap,
                 y: y + 4.0 * self.gap,
                 inset: 2.0 * self.gap,
-                size: self.label_size,
+                size: self.placement.label_size,
                 color: Color::DarkGoldenrod,
             }
         });
@@ -606,7 +595,7 @@ mod tests {
             let mut found = Vec::new();
             for item in &scene.items {
                 if let Item::Sprite { sprite: Sprite::MissingStar, rect } = item {
-                    let hit = hit(&layout, window, width, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0).unwrap();
+                    let hit = hit(&layout, window, FONT, width, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0).unwrap();
                     found.push((hit.side == Side::Right, hit.row, hit.star.unwrap()));
                 }
             }
@@ -625,7 +614,7 @@ mod tests {
     #[test]
     fn labels_and_empty_space_are_told_apart() {
         let layout = Layout::default();
-        let at = |x, y| hit(&layout, WINDOW, 360.0, x, y);
+        let at = |x, y| hit(&layout, WINDOW, FONT, 360.0, x, y);
         assert_eq!(at(5.0, 30.0), Some(Hit { side: Side::Left, row: 1, star: None }));
         assert_eq!(at(185.0, 30.0), Some(Hit { side: Side::Right, row: 1, star: None }));
         assert_eq!(at(170.0, 30.0), None, "past the last star");
@@ -777,5 +766,86 @@ mod tests {
         assert_eq!(sprites(&scene, Sprite::RedCoin).len(), 1 + 9);
         assert_eq!(sprites(&scene, Sprite::MissingRedCoin).len(), 3);
         assert_eq!(scene.height, 4.0 * 23.0 + 10.0);
+    }
+
+    fn parallel_launcher() -> Layout {
+        let stars = |offset, mask| StarData { offset, mask };
+        let group = |title: &str, side, courses| Group { title: Some(title.into()), side, courses };
+        let split = Course { data: vec![stars(7, 0b1010), stars(6, 0b1)], ..Course::new("Golden", 0, 0) };
+        Layout {
+            groups: vec![
+                group("Bottom", Side::Bottom, vec![Course::new("", 9, 1)]),
+                group("Right", Side::Right, vec![Course::new("B1", 27, 1)]),
+                group("Left", Side::Left, vec![split, Course::new("01", 12, 3)]),
+                group("Top", Side::Top, vec![Course::new("Whole width", 8, 0x7f)]),
+            ],
+            arrangement: Arrangement::ParallelLauncher,
+            ..Layout::default()
+        }
+    }
+
+    #[test]
+    fn parallel_launcher_stars_are_packed_and_hit_where_they_are_drawn() {
+        let layout = parallel_launcher();
+        assert_eq!((layout.height(), layout.star_total()), (7, 14));
+        for (width, first_row) in [(360.0, 0), (200.0, 2)] {
+            let scene = build(&Input { layout: &layout, width, first_row, ..input() });
+            let window = Window { first_row, ..WINDOW };
+            let mut found = Vec::new();
+            for (x, y) in sprites(&scene, Sprite::MissingStar) {
+                let hit = hit(&layout, window, FONT, width, x + 2.0, y + 2.0).unwrap();
+                let Some(Row::Course(course)) = layout.rows(hit.side).nth(hit.row) else { panic!() };
+                found.extend(layout.clicked(course, hit.star).into_iter().map(|stars| (stars.offset, stars.mask)));
+            }
+            let mut expected: Vec<_> = (0..7).map(|bit| (8, 1 << bit)).collect();
+            expected.extend([(7, 0b10), (7, 0b1000), (6, 1), (12, 1), (12, 2), (27, 1), (9, 1)]);
+            assert_eq!(found, expected[if first_row == 0 { 0 } else { 7 }..]);
+        }
+    }
+
+    #[test]
+    fn parallel_launcher_labels_never_touch_stars_or_leave_the_window() {
+        let mut layout = parallel_launcher();
+        layout.groups[1].courses[0].label = "A very long label on the right".into();
+        let scene = build(&Input { layout: &layout, ..input() });
+        assert_eq!(sprites(&scene, Sprite::MissingStar).len(), 14);
+        let mut rows: Vec<(usize, f32, f32)> = Vec::new();
+        let row = scene.items.iter().find_map(|item| match item {
+            Item::Text { rect, .. } => Some(rect.h),
+            _ => None,
+        });
+        for item in &scene.items {
+            if let Item::Text { rect, .. } | Item::Sprite { rect, .. } = item {
+                rows.push(((rect.y / row.unwrap() + 0.1) as usize, rect.x, rect.x + rect.w));
+            }
+        }
+        rows.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for row in &rows {
+            assert!(row.1 >= -0.01 && row.2 <= 360.01, "{row:?}");
+        }
+        for pair in rows.windows(2).filter(|pair| pair[0].0 == pair[1].0) {
+            assert!(pair[0].2 <= pair[1].1 + 0.01, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn a_shared_byte_does_not_hide_the_last_star_of_another_course() {
+        let mut layout = parallel_launcher();
+        layout.groups = vec![Group {
+            title: None,
+            side: Side::Left,
+            courses: vec![Course::new("Items", 2, 31), Course::new("Warps", 2, 1)],
+        }];
+        let mut last = LastStar::default();
+        last.update(&layout, WINDOW, &collected(2, 0));
+        last.update(&layout, WINDOW, &collected(2, 8));
+        let scene = build(&Input { layout: &layout, last_star: &last, ..input() });
+        assert_eq!(sprites(&scene, Sprite::Outline).len(), 1);
+    }
+
+    #[test]
+    fn a_label_click_changes_each_byte_once() {
+        let twice = Course { data: vec![StarData { offset: 2, mask: 1 }; 2], ..Course::new("Warps", 0, 0) };
+        assert_eq!(parallel_launcher().clicked(&twice, None), [StarData { offset: 2, mask: 1 }]);
     }
 }

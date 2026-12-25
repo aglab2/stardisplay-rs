@@ -46,7 +46,7 @@ pub fn read(path: &Path) -> Result<Layout, String> {
 pub fn write(path: &Path, layout: &Layout) -> Result<(), String> {
     let mut layout = layout.clone();
     layout.trim();
-    let result = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| replace(path, &layout.to_jsml()));
+    let result = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| replace(path, &layout.to_text()));
     result.map_err(|error| format!("{} cannot be saved: {error}", path.display()))
 }
 
@@ -151,7 +151,7 @@ mod tests {
     }
 
     fn jsml(stars_shown: u8) -> String {
-        Layout { stars_shown, ..Layout::default() }.to_jsml()
+        Layout { stars_shown, ..Layout::default() }.to_text()
     }
 
     fn serve(status: &'static str, body: String) -> (Url, thread::JoinHandle<String>) {

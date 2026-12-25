@@ -1,7 +1,14 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Deserialize;
+use serde_json::json;
 
 use super::jsml::read_icon;
-use super::{Course, DEFAULT_STARS_SHOWN, Group, Icons, Layout, LayoutError, SaveFormat, Side, StarData};
+use super::{Arrangement, Course, DEFAULT_STARS_SHOWN, Group, Icons, Layout, LayoutError, SaveFormat, Side, StarData};
+use crate::icon::Icon;
+
+const SCHEMA: &str = "https://parallel-launcher.ca/layout/advanced-01/schema.json";
+const MAX_ICON_TEXT: usize = 6828;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,7 +70,13 @@ pub(super) fn parse(text: &str) -> Result<Layout, LayoutError> {
     if let Some(missing) = read_icon(file.missing_star_icon.as_deref()) {
         icons.missing = missing;
     }
-    let mut layout = Layout { groups: groups.collect(), format: file.format, icons, stars_shown: DEFAULT_STARS_SHOWN };
+    let mut layout = Layout {
+        groups: groups.collect(),
+        format: file.format,
+        icons,
+        stars_shown: DEFAULT_STARS_SHOWN,
+        arrangement: Arrangement::ParallelLauncher,
+    };
     if layout.star_data().any(|stars| stars.mask & 0x80 != 0) {
         layout.stars_shown = 8;
     }
@@ -82,13 +95,43 @@ fn read_course(course: FileCourse) -> Option<Course> {
     Some(Course { label: course.name.unwrap_or_default(), data, ..Course::default() })
 }
 
+fn write_icon(icon: &Icon) -> String {
+    let text = BASE64.encode(icon.to_png());
+    if text.len() <= MAX_ICON_TEXT { text } else { BASE64.encode(icon.reduced().to_png()) }
+}
+
+pub(super) fn write(layout: &Layout) -> String {
+    let course = |course: &Course| {
+        let data: Vec<_> = course.data.iter().map(|d| json!({"offset": d.offset, "mask": d.mask})).collect();
+        json!({"name": course.label, "data": data})
+    };
+    let group = |group: &Group| {
+        let side = match group.side {
+            Side::Left => "left",
+            Side::Right => "right",
+            Side::Top => "top",
+            Side::Bottom => "bottom",
+        };
+        let courses: Vec<_> = group.courses.iter().map(course).collect();
+        json!({"name": group.title.as_deref().unwrap_or_default(), "side": side, "courses": courses})
+    };
+    let file = json!({
+        "$schema": SCHEMA,
+        "format": layout.format,
+        "groups": layout.groups.iter().map(group).collect::<Vec<_>>(),
+        "collectedStarIcon": write_icon(&layout.icons.collected),
+        "missingStarIcon": write_icon(&layout.icons.missing),
+    });
+    format!("{file:#}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::SaveType;
 
     #[test]
-    fn keeps_everything_but_draws_what_the_original_could() {
+    fn everything_is_read_and_written_back() {
         let layout = Layout::parse(
             r#"{
                 "$schema": "https://parallel-launcher.ca/layout/advanced-01/schema.json",
@@ -110,6 +153,18 @@ mod tests {
         assert_eq!(layout.groups[1].courses[0].data.len(), 2);
         assert_eq!(layout.stars_shown, 8);
         let stars: Vec<_> = layout.star_data().map(|s| (s.offset, s.mask)).collect();
-        assert_eq!(stars, [(12, 129), (13, 3)]);
+        assert_eq!(stars, [(1, 255), (12, 129), (50, 1), (13, 3)]);
+        assert_eq!(layout.arrangement, Arrangement::ParallelLauncher);
+        assert_eq!(Layout::parse(&layout.to_text()).unwrap(), layout);
+    }
+
+    #[test]
+    fn written_icons_stay_within_the_limit() {
+        let noise: Vec<u8> = (0..64u32 * 64 * 4).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+        let mut png = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut png);
+        image::ImageEncoder::write_image(encoder, &noise, 64, 64, image::ExtendedColorType::Rgba8).unwrap();
+        assert!(BASE64.encode(&png).len() > MAX_ICON_TEXT);
+        assert!(write_icon(&Icon::decode(&png).unwrap()).len() <= MAX_ICON_TEXT);
     }
 }

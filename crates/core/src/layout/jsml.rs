@@ -2,7 +2,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 
-use super::{Course, Group, Icons, Layout, Row, SaveFormat, Side, StarData};
+use super::{Arrangement, Course, Group, Icons, Layout, Row, SaveFormat, Side, StarData};
 use crate::icon::Icon;
 
 #[derive(Debug, thiserror::Error)]
@@ -74,7 +74,13 @@ pub(super) fn parse(text: &str) -> Result<Layout, LayoutError> {
         icons.missing = missing;
     }
     icons.extra = read_icon(file.extra_star.as_deref());
-    Ok(Layout { groups, format: SaveFormat::default(), icons, stars_shown: file.stars_shown as u8 })
+    Ok(Layout {
+        groups,
+        format: SaveFormat::default(),
+        icons,
+        stars_shown: file.stars_shown as u8,
+        arrangement: Arrangement::StarDisplay,
+    })
 }
 
 fn read_side(lines: Vec<Option<Line>>, side: Side) -> Result<Vec<Group>, LayoutError> {
@@ -185,7 +191,7 @@ mod tests {
     #[test]
     fn writing_and_reading_back_changes_nothing() {
         for layout in [Layout::default(), Layout::parse(HAND_WRITTEN).unwrap()] {
-            assert_eq!(Layout::parse(&layout.to_jsml()).unwrap(), layout);
+            assert_eq!(Layout::parse(&layout.to_text()).unwrap(), layout);
         }
     }
 

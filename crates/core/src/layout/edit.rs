@@ -126,7 +126,7 @@ mod tests {
         assert_eq!(layout.line(Side::Left, 2), Some(Line::Text("Middle".into())));
         assert_eq!(layout.rows(Side::Left).count(), 16);
         assert_eq!(layout.rows(Side::Right).count(), Layout::default().rows(Side::Right).count());
-        assert_eq!(Layout::parse(&layout.to_jsml()).unwrap(), layout);
+        assert_eq!(Layout::parse(&layout.to_text()).unwrap(), layout);
     }
 
     #[test]

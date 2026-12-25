@@ -225,7 +225,7 @@ fn published_layouts_load() {
     for expected in golden("layout") {
         let name = expected[0];
         let layout = match Layout::parse(&std::fs::read_to_string(dir.join(name)).unwrap()) {
-            Ok(layout) => layout,
+            Ok(layout) => layout.fitted(),
             Err(e) => {
                 failures.push(format!("{name}: {e}"));
                 continue;
@@ -252,10 +252,47 @@ fn published_layouts_load() {
         if !same {
             failures.push(format!("{name}: expected {:?}, got {edits:?}", saves[name]));
         }
-        let written = Layout::parse(&layout.to_jsml()).unwrap();
+        let written = Layout::parse(&layout.to_text()).unwrap();
         if rows_hash(&written) != rows_hash(&layout) || written.icons != layout.icons {
             failures.push(format!("{name}: changed by writing and reading it back"));
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+fn drawn_hash(layout: &Layout) -> String {
+    let mut out = String::new();
+    for (side, name) in [(Side::Top, "top"), (Side::Left, "left"), (Side::Right, "right"), (Side::Bottom, "bottom")] {
+        for row in layout.rows(side) {
+            match row {
+                Row::Title(title) => writeln!(out, "{name}|{title}"),
+                Row::Course(course) => {
+                    let stars = (0..).map(|column| layout.clicked(course, Some(column))).take_while(|s| !s.is_empty());
+                    let stars: Vec<_> =
+                        stars.map(|s| format!("{}.{}", s[0].offset, s[0].mask.trailing_zeros())).collect();
+                    writeln!(out, "{name}|{}|{}", course.label, stars.join(","))
+                }
+            }
+            .unwrap();
+        }
+    }
+    hash(out.as_bytes())[..16].to_owned()
+}
+
+#[test]
+fn parallel_launcher_layouts_keep_every_star() {
+    let Some(dir) = fixtures("layouts") else { return };
+    for expected in golden("parallel") {
+        let name = expected[0];
+        let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
+            eprintln!("SKIPPED: {name}");
+            continue;
+        };
+        let layout = Layout::parse(&text).unwrap();
+        let written = Layout::parse(&layout.to_text()).unwrap();
+        assert_eq!(written, layout, "{name}: changed by writing and reading it back");
+        let actual = [layout.star_total().to_string(), drawn_hash(&layout), rows_hash(&layout.fitted())];
+        assert_eq!(expected[1..], actual, "{name}");
+        assert_eq!(layout.fitted().star_total(), layout.star_total(), "{name}");
+    }
 }

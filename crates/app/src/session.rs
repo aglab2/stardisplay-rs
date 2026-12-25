@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use stardisplay_core::edit::{EditError, SaveEdit, Warp};
 use stardisplay_core::icon::Icon;
-use stardisplay_core::layout::{Icons, Layout};
+use stardisplay_core::layout::{Arrangement, Icons, Layout};
 use stardisplay_core::locate::SaveLocation;
 use stardisplay_core::memory::N64Memory;
 use stardisplay_core::rom::{Rom, Totals};
@@ -33,6 +33,7 @@ pub enum Command {
     ResetHighlight,
     SetMaxRows(usize),
     SetEditing(bool),
+    SetFitting(bool),
     Edit(Edit),
     IconsFromGame,
     LoadLayout,
@@ -64,6 +65,7 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Display {
     pub layout: Arc<Layout>,
+    pub from_parallel_launcher: bool,
     pub layout_of: String,
     pub rom_name: String,
     pub other_hack_waits: bool,
@@ -104,6 +106,7 @@ enum Change {
 
 struct Document {
     rom_name: String,
+    source: Layout,
     layout: Arc<Layout>,
     change: Change,
 }
@@ -114,6 +117,7 @@ pub struct Desk {
     slot: u8,
     max_rows: usize,
     editing: bool,
+    fitting: bool,
     delete_on_reset: bool,
     document: Option<Document>,
     room: Option<Membership>,
@@ -151,6 +155,7 @@ impl Desk {
             slot: 0,
             max_rows,
             editing: false,
+            fitting: false,
             delete_on_reset: false,
             document: None,
             room: None,
@@ -158,7 +163,8 @@ impl Desk {
         }
     }
 
-    fn arrange(&self, mut layout: Layout) -> Arc<Layout> {
+    fn arrange(&self, source: &Layout) -> Arc<Layout> {
+        let mut layout = if self.editing || self.fitting { source.fitted() } else { source.clone() };
         if self.editing {
             layout.prepare_for_edit();
         } else {
@@ -168,9 +174,15 @@ impl Desk {
     }
 
     fn set_layout(&mut self, layout: Layout, change: Change) {
-        let layout = self.arrange(layout);
+        let shown = self.arrange(&layout);
         if let Some(document) = &mut self.document {
-            (document.layout, document.change) = (layout, change);
+            (document.source, document.layout, document.change) = (layout, shown, change);
+        }
+    }
+
+    fn arrange_again(&mut self) {
+        if let Some(document) = &self.document {
+            self.set_layout(document.source.clone(), document.change);
         }
     }
 
@@ -181,8 +193,9 @@ impl Desk {
             Change::Edited => true,
         });
         if !keep {
-            let layout = self.arrange(session.found_layout.clone().unwrap_or_default());
-            self.document = Some(Document { rom_name: session.rom_name.clone(), layout, change: Change::None });
+            let source = session.found_layout.clone().unwrap_or_default();
+            let layout = self.arrange(&source);
+            self.document = Some(Document { rom_name: session.rom_name.clone(), source, layout, change: Change::None });
         }
     }
 
@@ -190,9 +203,11 @@ impl Desk {
         let Some(document) = &self.document else { return Ok(()) };
         let mut layout = (*document.layout).clone();
         edit(&mut layout)?;
-        let same = trimmed(&layout) == trimmed(&document.layout);
-        let change = if same { document.change } else { Change::Edited };
-        self.set_layout(layout, change);
+        if trimmed(&layout) == trimmed(&document.layout) {
+            self.arrange_again();
+        } else {
+            self.set_layout(layout, Change::Edited);
+        }
         Ok(())
     }
 
@@ -223,7 +238,11 @@ impl Desk {
             Command::SetMaxRows(rows) => self.max_rows = rows,
             Command::SetEditing(editing) => {
                 self.editing = editing;
-                self.change_layout(|_| Ok(()))?;
+                self.arrange_again();
+            }
+            Command::SetFitting(fitting) => {
+                self.fitting = fitting;
+                self.arrange_again();
             }
             Command::Edit(edit) => self.change_layout(edit)?,
             Command::IconsFromGame => {
@@ -468,6 +487,10 @@ impl<M: N64Memory> Session<M> {
         let layout_of = desk.document.as_ref().map(|document| document.rom_name.clone()).unwrap_or_default();
         Ok(Some(Display {
             layout: self.layout.clone(),
+            from_parallel_launcher: desk
+                .document
+                .as_ref()
+                .is_some_and(|document| document.source.arrangement == Arrangement::ParallelLauncher),
             other_hack_waits: layout_of != self.rom_name,
             layout_of,
             rom_name: self.rom_name.clone(),
@@ -1106,5 +1129,43 @@ mod tests {
             app.commands = None;
             timeout(Duration::from_secs(10), app.task).await.expect("the task keeps running").unwrap();
         }
+    }
+
+    fn parallel_launcher() -> Layout {
+        let text = r#"{"$schema":"https://parallel-launcher.ca/layout/advanced-01/schema.json",
+            "groups":[{"name":"A","side":"top","courses":[{"name":"Long label",
+            "data":[{"offset":12,"mask":3},{"offset":13,"mask":1}]}]}]}"#;
+        Layout::parse(text).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_parallel_launcher_layout_can_be_fitted_and_restored() {
+        let source = parallel_launcher();
+        let mut app = App::start_with(Some(source.clone()), |_| async { None });
+        assert_eq!(*app.wait(|_| true).await.layout, source);
+        app.send(Command::SetFitting(true));
+        let fitted = app.wait(|display| *display.layout == source.fitted()).await;
+        assert!(fitted.from_parallel_launcher);
+        app.send(Command::SetFitting(false));
+        app.wait(|display| *display.layout == source).await;
+        app.send(Command::SetEditing(true));
+        app.wait(|display| display.layout.arrangement == Arrangement::StarDisplay).await;
+        app.send(Command::SetEditing(false));
+        app.wait(|display| *display.layout == source).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_edited_parallel_launcher_layout_stays_fitted() {
+        let source = parallel_launcher();
+        let mut app = App::start_with(Some(source.clone()), |_| async { None });
+        app.wait(|_| true).await;
+        app.send(Command::SetEditing(true));
+        app.send(Command::Edit(Box::new(|layout| {
+            layout.toggle_star(Side::Left, 2, 1);
+            Ok(())
+        })));
+        app.send(Command::SetEditing(false));
+        let edited = app.wait(|display| !display.from_parallel_launcher).await;
+        assert_eq!(edited.layout.star_total(), source.star_total() - 1);
     }
 }

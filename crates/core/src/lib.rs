@@ -5,6 +5,7 @@ pub mod levels;
 pub mod locate;
 pub mod memory;
 mod mips;
+mod placement;
 pub mod rom;
 pub mod save;
 pub mod scene;

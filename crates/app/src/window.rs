@@ -5,7 +5,7 @@ use eframe::egui::{
     ViewportCommand, vec2,
 };
 use stardisplay_core::edit::{SaveEdit, Warp};
-use stardisplay_core::layout::{Icons, Layout, Line, Side, StarData};
+use stardisplay_core::layout::{Arrangement, Icons, Layout, Line, Side};
 use stardisplay_core::levels;
 use stardisplay_core::scene::{self, Input, Scene};
 use tokio::sync::{oneshot, watch};
@@ -27,6 +27,7 @@ const RESIZE_PAUSE: f64 = 0.2;
 const POINTS_PER_ROW: f32 = 23.0;
 const READ_ONLY: &str = "Install stardisplay-elevator to edit the game.";
 const NO_CHEATING: &str = "No cheating on decomp ROMs allowed FUNgineer";
+const ONE_ARRANGEMENT: &str = "Only Parallel Launcher layouts can be arranged in both ways.";
 const FILES: [&str; 4] = ["File A", "File B", "File C", "File D"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -84,6 +85,7 @@ impl Window {
         ctx.set_theme(egui::Theme::Dark);
         let settings = Settings::load(&settings_path);
         files.send(Command::SetMaxRows(settings.display.max_rows));
+        files.send(Command::SetFitting(settings.fit_layouts));
         let mut window = Self {
             states,
             notices,
@@ -243,6 +245,17 @@ impl Window {
             if item(ui, true, "Save As...") {
                 self.files.save_layout_as(&display.layout_of);
             }
+            ui.separator();
+            ui.add_enabled_ui(display.from_parallel_launcher, |ui| {
+                for (fit, name) in [(false, "Parallel Launcher arrangement"), (true, "Fit to Star Display")] {
+                    if ui.radio(self.settings.fit_layouts == fit, name).clicked() {
+                        self.settings.fit_layouts = fit;
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_disabled_hover_text(ONE_ARRANGEMENT);
         });
         let editing = self.mode == Mode::EditLayout;
         if item(ui, true, if editing { "Stop Editing Layout" } else { "Edit Layout" }) {
@@ -359,21 +372,20 @@ impl Window {
         });
     }
 
-    fn click(&mut self, display: &Display, at: Vec2, width: f32) {
+    fn click(&mut self, ctx: &Context, display: &Display, at: Vec2, width: f32) {
         let window = scene::Window { first_row: display.first_row, rows: self.settings.display.max_rows };
         if self.settings.display.only_collectables {
             return;
         }
-        let Some(hit) = scene::hit(&display.layout, window, width, at.x, at.y) else { return };
+        let Some(hit) = scene::hit(&display.layout, window, painter::font_metrics(ctx), width, at.x, at.y) else {
+            return;
+        };
         match self.mode {
             Mode::Watch => {}
             Mode::EditFile => {
                 let Some(Line::Course(course)) = display.layout.line(hit.side, hit.row) else { return };
-                let Some(stars) = course.stars() else { return };
-                let clicked = hit.star.map_or(display.layout.shown_mask(), |star| 1 << star);
-                let clicked = StarData { mask: stars.mask & clicked, ..stars };
-                if clicked.mask != 0 {
-                    let edit = SaveEdit::ToggleStars(clicked);
+                for stars in display.layout.clicked(&course, hit.star) {
+                    let edit = SaveEdit::ToggleStars(stars);
                     self.files.send(Command::EditSave { target: display.target, edit });
                 }
             }
@@ -387,6 +399,7 @@ impl Window {
                     self.files.send(Command::Warp { target: display.target, warp });
                 }
             }
+            Mode::EditLayout if display.layout.arrangement == Arrangement::ParallelLauncher => {}
             Mode::EditLayout => match (display.layout.line(hit.side, hit.row), hit.star) {
                 (Some(Line::Course(_)), Some(star)) => self.toggle_star(hit.side, hit.row, star),
                 _ => self.line_editor = LineEditor::new(&display.layout, hit.side, hit.row),
@@ -548,6 +561,9 @@ impl Window {
         {
             self.notice = Some(format!("The settings cannot be saved: {error}"));
         }
+        if self.settings.fit_layouts != before.fit_layouts {
+            self.files.send(Command::SetFitting(self.settings.fit_layouts));
+        }
     }
 
     fn fit(&mut self, ctx: &Context, size: Vec2, height: f32, stars_shown: Option<u8>) {
@@ -590,7 +606,7 @@ impl eframe::App for Window {
                 if response.clicked()
                     && let Some(at) = response.interact_pointer_pos()
                 {
-                    self.click(display, at - rect.min, rect.width());
+                    self.click(&ctx, display, at - rect.min, rect.width());
                 }
                 response.context_menu(|ui| self.menu(ui, display));
                 if response.context_menu_opened() {
