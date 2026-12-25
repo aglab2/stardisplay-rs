@@ -25,5 +25,5 @@
 - [x] **MIPS interpreter:** used only to find the save buffer. C# scales load and store offsets by 4, reads the wrong half in `LH`/`LHU`, gets signs wrong in `LB`, `ANDI` and `SLTIU`, swaps the results of `DIV`, lacks `SLL`, can write register 0 and loses stores. All corrected in ours. The result is the same as in C# for all 5 dumps in `fixtures`.
 - [x] **Last star outline:** the blur of C# counts one neighbour twice and skips another. Corrected in ours, and the same line of C# was corrected before `golden.tsv` was recorded.
 - [x] **Space for collectables:** C# checks the panels twice instead of the red coins. This never changes the result, so only our code was tidied.
-- [ ] **Course 0 of basic Parallel Launcher layouts:** we read `courseId` 0 at byte 0, as C# does. Parallel Launcher reads it at byte 8, the castle stars. Is that a bug to fix?
+- [x] **Course 0 of basic Parallel Launcher layouts:** C# reads `courseId` 0 at byte 0. A bug, fixed: we read byte 8, the castle stars, as Parallel Launcher does.
 - [ ] **Last star of shared bytes:** if two Courses use the same byte, a new star in one can hide the outline in the other, as in C#. Corrected in the Parallel Launcher Arrangement only (ticket 19). Correct it everywhere?

@@ -9,6 +9,7 @@ use crate::icon::Icon;
 
 const SCHEMA: &str = "https://parallel-launcher.ca/layout/advanced-01/schema.json";
 const MAX_ICON_TEXT: usize = 6828;
+const CASTLE_STARS: u32 = 8;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,7 +89,7 @@ fn read_course(course: FileCourse) -> Option<Course> {
         Some(data) if data.is_empty() => return None,
         Some(data) => data.iter().map(|d| StarData { offset: d.offset, mask: d.mask as u8 }).collect(),
         None => {
-            let offset = if course.course_id == 0 { 0 } else { course.course_id + 11 };
+            let offset = if course.course_id == 0 { CASTLE_STARS } else { course.course_id + 11 };
             vec![StarData { offset, mask: course.star_mask as u8 }]
         }
     };
@@ -156,6 +157,21 @@ mod tests {
         assert_eq!(stars, [(1, 255), (12, 129), (50, 1), (13, 3)]);
         assert_eq!(layout.arrangement, Arrangement::ParallelLauncher);
         assert_eq!(Layout::parse(&layout.to_text()).unwrap(), layout);
+    }
+
+    #[test]
+    fn basic_layouts_name_courses_instead_of_bytes() {
+        let layout = Layout::parse(
+            r#"{"$schema": "https://parallel-launcher.ca/layout/basic-01/schema.json", "skipFileSelect": false,
+                "groups": [{"name": "", "side": "left", "courses": [
+                    {"name": "OW", "courseId": 0, "starMask": 31},
+                    {"name": "01", "courseId": 1, "starMask": 127},
+                    {"name": "S3", "courseId": 25, "starMask": 1}
+                ]}]}"#,
+        )
+        .unwrap();
+        let stars: Vec<_> = layout.star_data().map(|s| (s.offset, s.mask)).collect();
+        assert_eq!(stars, [(8, 31), (12, 127), (36, 1)]);
     }
 
     #[test]
