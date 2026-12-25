@@ -1,5 +1,5 @@
 use eframe::egui::{
-    CentralPanel, ColorImage, ComboBox, Context, DragValue, Grid, Image, Slider, TextEdit, TextureHandle,
+    Button, CentralPanel, ColorImage, ComboBox, Context, DragValue, Grid, Image, Slider, TextEdit, TextureHandle,
     TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, vec2,
 };
 use stardisplay_core::edit::{SaveEdit, Warp};
@@ -8,6 +8,7 @@ use stardisplay_core::layout::{Course, Icons, Layout, Line, Side, StarData};
 
 use crate::files::Files;
 use crate::session::{Command, Display, Target};
+use crate::sync::{Address, Status};
 
 #[rustfmt::skip]
 const FLAGS: [[&str; 8]; 3] = [
@@ -225,10 +226,44 @@ impl WarpWindow {
                     ui.label(name);
                 });
             }
-            go = ui.add_enabled(known.is_some(), eframe::egui::Button::new("OK")).clicked();
+            go = ui.add_enabled(known.is_some(), Button::new("OK")).clicked();
         });
         if go { Some(true) } else { closed.then_some(false) }
     }
+}
+
+pub fn sync_window(ctx: &Context, address: &mut Address, files: &Files) -> bool {
+    let status = files.room.borrow().clone();
+    child_window(ctx, "sync", "Sync", vec2(300.0, 230.0), |ui| {
+        ui.add_enabled_ui(status == Status::Outside, |ui| {
+            Grid::new("address").show(ui, |ui| {
+                for (name, value, hidden) in [
+                    ("Server", &mut address.server, false),
+                    ("Port", &mut address.port, false),
+                    ("Password", &mut address.password, true),
+                    ("Category", &mut address.category, false),
+                ] {
+                    ui.label(name);
+                    ui.add_sized([180.0, 20.0], TextEdit::singleline(value).password(hidden));
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(8.0);
+        if status == Status::Outside {
+            if ui.add_enabled(!address.category.is_empty(), Button::new("Login")).clicked() {
+                files.join(address.clone());
+            }
+        } else if ui.button("Stop").clicked() {
+            files.send(Command::LeaveRoom);
+        }
+        ui.label(match &status {
+            Status::Outside => String::new(),
+            Status::Joining => "Logging in...".to_owned(),
+            Status::Inside => "Logged in".to_owned(),
+            Status::Disconnected(error) => format!("Not connected, trying again: {error}"),
+        });
+    })
 }
 
 pub struct Recolor {

@@ -8,11 +8,12 @@ use stardisplay_core::layout::{Icons, Layout};
 use stardisplay_core::rom::Rom;
 use stardisplay_core::save::SaveFile;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::spawn_blocking;
 
 use crate::layouts::Layouts;
 use crate::session::{Command, Display, Notices};
+use crate::sync::{Address, Room, Status};
 
 const LAYOUTS: (&str, &[&str]) = ("Layouts", &["jsml", "json", "txt"]);
 const ROMS: (&str, &[&str]) = ("ROM files", &["z64", "n64", "v64"]);
@@ -24,6 +25,7 @@ pub struct Files {
     pub commands: mpsc::UnboundedSender<Command>,
     pub notices: Notices,
     pub layouts: Layouts,
+    pub room: watch::Sender<Status>,
 }
 
 fn dialog((name, extensions): (&str, &[&str])) -> AsyncFileDialog {
@@ -63,6 +65,10 @@ fn luna_folders() -> Vec<PathBuf> {
 impl Files {
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    pub fn join(&self, address: Address) {
+        self.send(Command::Join(Room::join(&self.runtime, address, self.room.clone())));
     }
 
     pub fn edit(&self, edit: impl FnOnce(&mut Layout) -> Result<(), String> + Send + 'static) {

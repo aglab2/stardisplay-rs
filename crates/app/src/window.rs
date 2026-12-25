@@ -10,11 +10,12 @@ use stardisplay_core::levels;
 use stardisplay_core::scene::{self, Input, Scene};
 use tokio::sync::{oneshot, watch};
 
-use crate::dialogs::{FlagsEditor, LineEditor, Recolor, WarpWindow, ask, child_window};
+use crate::dialogs::{FlagsEditor, LineEditor, Recolor, WarpWindow, ask, child_window, sync_window};
 use crate::files::Files;
 use crate::painter::{self, Painter};
 use crate::session::{Command, Display, State, Target};
 use crate::settings::{self, Extra, Settings};
+use crate::sync::Address;
 
 pub const DEFAULT_SIZE: Vec2 = vec2(360.0, 460.0);
 const DEFAULT_STARS_SHOWN: u8 = 7;
@@ -57,6 +58,9 @@ pub struct Window {
     flags_editor: Option<FlagsEditor>,
     warp_window: Option<WarpWindow>,
     warp: Warp,
+    show_sync: bool,
+    show_others: bool,
+    address: Address,
     notice: Option<String>,
     size: SizeRequest,
     scrolled: f32,
@@ -92,6 +96,9 @@ impl Window {
             flags_editor: None,
             warp_window: None,
             warp: Warp { level: 0, area: 1, node: 10 },
+            show_sync: false,
+            show_others: false,
+            address: Address::default(),
             notice: None,
             size: SizeRequest::default(),
             scrolled: 0.0,
@@ -129,7 +136,7 @@ impl Window {
         scene::build(&Input {
             layout: &display.layout,
             save: &display.save,
-            others: None,
+            others: self.show_others.then_some(&display.others),
             collectables: display.collectables,
             level: display.level,
             last_star: &display.last_star,
@@ -277,6 +284,18 @@ impl Window {
                 self.files.send(Command::ResetHighlight);
             }
         });
+        if item(ui, display.can_write, "Sync Online...") {
+            self.show_sync = true;
+        }
+        ui.menu_button("Sync Lockout", |ui| {
+            if ui.add(egui::Button::selectable(self.show_others, "Show other player stars")).clicked() {
+                self.show_others = !self.show_others;
+                ui.close();
+            }
+            if item(ui, true, "Clear other player stars") {
+                self.files.send(Command::ForgetOthers);
+            }
+        });
         if display.decomp {
             ui.weak("Decomp hack: its ROM cannot be read");
         }
@@ -346,6 +365,9 @@ impl Window {
         }
         if self.recolor.as_mut().is_some_and(|recolor| recolor.show(ctx, &self.files)) {
             self.recolor = None;
+        }
+        if self.show_sync {
+            self.show_sync = !sync_window(ctx, &mut self.address, &self.files);
         }
         if self.show_settings {
             self.settings_window(ctx);

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use stardisplay_core::edit::{SaveEdit, Warp};
+use stardisplay_core::edit::{EditError, SaveEdit, Warp};
 use stardisplay_core::icon::Icon;
 use stardisplay_core::layout::{Icons, Layout};
 use stardisplay_core::locate::SaveLocation;
@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval, sleep};
 
 use crate::layouts::{self, Layouts};
+use crate::sync::{Room, RoomEvent};
 
 const TICK: Duration = Duration::from_millis(30);
 const SEARCH_PAUSE: Duration = Duration::from_secs(1);
@@ -42,6 +43,9 @@ pub enum Command {
     EditSave { target: Target, edit: SaveEdit },
     Warp { target: Target, warp: Warp },
     SetDeleteOnReset(bool),
+    Join(Room),
+    LeaveRoom,
+    ForgetOthers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +57,7 @@ pub struct Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Intro { intro: Intro, denied: bool },
-    Display(Display),
+    Display(Box<Display>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +67,7 @@ pub struct Display {
     pub rom_name: String,
     pub other_hack_waits: bool,
     pub save: SaveFile,
+    pub others: Vec<u8>,
     pub target: Target,
     pub collectables: Collectables,
     pub level: Option<u8>,
@@ -109,6 +114,22 @@ pub struct Desk {
     editing: bool,
     delete_on_reset: bool,
     document: Option<Document>,
+    room: Option<Membership>,
+    others: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    LoggingIn,
+    MustClear,
+    Sharing,
+}
+
+struct Membership {
+    room: Room,
+    rom_name: String,
+    phase: Phase,
+    received: Vec<Vec<u8>>,
 }
 
 fn trimmed(layout: &Layout) -> Layout {
@@ -120,7 +141,17 @@ fn trimmed(layout: &Layout) -> Layout {
 impl Desk {
     pub fn new(layouts: Layouts, notices: Notices) -> Self {
         let max_rows = Options::default().max_rows;
-        Self { layouts, notices, slot: 0, max_rows, editing: false, delete_on_reset: false, document: None }
+        Self {
+            layouts,
+            notices,
+            slot: 0,
+            max_rows,
+            editing: false,
+            delete_on_reset: false,
+            document: None,
+            room: None,
+            others: Vec::new(),
+        }
     }
 
     fn arrange(&self, mut layout: Layout) -> Arc<Layout> {
@@ -212,6 +243,16 @@ impl Desk {
                 let session = session.filter(|session| session.number == target.session).ok_or(GAME_CLOSED)?;
                 session.location.warp(&session.memory, warp).map_err(|error| error.to_string())?;
             }
+            Command::Join(room) => {
+                let session = session.ok_or("No game is running.")?;
+                if !session.memory.can_write() {
+                    return Err("The game cannot be changed, so no room can be joined.".to_owned());
+                }
+                let rom_name = session.rom_name.clone();
+                self.room = Some(Membership { room, rom_name, phase: Phase::LoggingIn, received: Vec::new() });
+            }
+            Command::LeaveRoom => self.room = None,
+            Command::ForgetOthers => self.others.clear(),
             Command::SetDeleteOnReset(delete) => self.delete_on_reset = delete,
             Command::LeaveLayout { save: true } => self.save(None)?,
             Command::LeaveLayout { save: false } => {
@@ -245,6 +286,30 @@ impl Desk {
         session.last_star.reset();
     }
 
+    async fn room_event(&mut self) -> RoomEvent {
+        match &mut self.room {
+            Some(membership) => membership.room.next().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn hear(&mut self, event: RoomEvent) {
+        let Some(membership) = &mut self.room else { return };
+        match event {
+            RoomEvent::Joined => membership.phase = Phase::MustClear,
+            RoomEvent::Received(file) => membership.received.push(file),
+            RoomEvent::Refused(why) => {
+                self.room = None;
+                self.notices.send_replace(why);
+            }
+        }
+    }
+
+    fn remember_others(&mut self, gained: &[u8]) {
+        self.others.resize(self.others.len().max(gained.len()), 0);
+        self.others.iter_mut().zip(gained).for_each(|(theirs, gained)| *theirs |= gained);
+    }
+
     fn downloaded<M: N64Memory>(&mut self, layout: Layout, session: &mut Session<M>) {
         session.found_layout = Some(layout);
         if self.document.as_ref().is_some_and(|document| document.change == Change::None) {
@@ -266,6 +331,7 @@ pub struct Session<M> {
     layout: Arc<Layout>,
     window: Window,
     last_star: LastStar,
+    shared: Option<SaveFile>,
     totals: Option<((u8, u8, u8), Totals)>,
 }
 
@@ -283,6 +349,7 @@ impl<M> Session<M> {
             layout: Arc::default(),
             window: Window { first_row: 0, rows: 0 },
             last_star: LastStar::default(),
+            shared: None,
             totals: None,
         }
     }
@@ -328,11 +395,49 @@ impl<M: N64Memory> Session<M> {
         }
     }
 
+    fn share(&mut self, desk: &mut Desk, save: &mut SaveFile) -> Result<(), EditError> {
+        let Some(membership) = &mut desk.room else { return Ok(()) };
+        // Unlike C#, stars never travel between different hacks
+        let logged_in = membership.phase != Phase::LoggingIn;
+        if !logged_in || membership.rom_name != self.rom_name || !self.memory.can_write() {
+            return Ok(());
+        }
+        if membership.phase == Phase::MustClear {
+            self.location.edit(&self.memory, desk.slot, SaveEdit::Clear, &self.layout)?;
+            membership.phase = Phase::Sharing;
+            *save = SaveFile::empty(save.bytes().len());
+            self.shared = None;
+        }
+        if self.shared.as_ref() != Some(save) {
+            membership.room.send(save.bytes());
+        }
+        let mut gained = Vec::new();
+        for file in std::mem::take(&mut membership.received) {
+            let (merged, merge) = self.location.merge(&self.memory, desk.slot, &file, &self.layout)?;
+            if merge.sender_is_behind {
+                membership.room.send(merged.bytes());
+            }
+            *save = merged;
+            gained.push(merge.gained);
+        }
+        self.shared = Some(save.clone());
+        gained.iter().for_each(|gained| desk.remember_others(gained));
+        Ok(())
+    }
+
     fn tick(&mut self, desk: &mut Desk) -> Result<Option<Display>, SnapshotError> {
         let snapshot = Snapshot::capture(&self.memory, &self.location, Some(&self.rom), desk.slot)?;
-        let Some(snapshot) = snapshot else { return Ok(None) };
+        let Some(mut snapshot) = snapshot else { return Ok(None) };
         if snapshot.rom_checksum != self.rom_checksum {
             return Err(SnapshotError::HackChanged);
+        }
+        match self.share(desk, &mut snapshot.save) {
+            Ok(()) => {}
+            Err(EditError::Read(error)) => return Err(error.into()),
+            Err(error) => {
+                desk.room = None;
+                desk.notices.send_replace(format!("The room was left: {error}"));
+            }
         }
         self.delete_after_reset(desk, snapshot.play);
         self.last_star.update(&self.layout, self.window, &snapshot.save);
@@ -343,6 +448,7 @@ impl<M: N64Memory> Session<M> {
             layout_of,
             rom_name: self.rom_name.clone(),
             save: snapshot.save,
+            others: desk.others.clone(),
             target: Target { session: self.number, slot: desk.slot },
             collectables: snapshot.play.map(|play| self.collectables(&play)).unwrap_or_default(),
             level: snapshot.play.map(|play| play.level),
@@ -390,7 +496,7 @@ pub async fn run<M, A, D, F>(
         loop {
             tokio::select! {
                 _ = ticks.tick() => match session.tick(&mut desk) {
-                    Ok(Some(display)) => publish(&states, State::Display(display)),
+                    Ok(Some(display)) => publish(&states, State::Display(Box::new(display))),
                     Ok(None) => {}
                     Err(_) => break,
                 },
@@ -401,6 +507,7 @@ pub async fn run<M, A, D, F>(
                         ticks.reset_immediately();
                     }
                 }
+                event = desk.room_event() => desk.hear(event),
                 command = commands.recv() => {
                     let Some(command) = command else { return };
                     desk.handle(command, Some(&mut session));
@@ -427,8 +534,14 @@ where
 }
 
 async fn wait_for_close<M: N64Memory>(commands: &mut mpsc::UnboundedReceiver<Command>, desk: &mut Desk) {
-    while let Some(command) = commands.recv().await {
-        desk.handle::<M>(command, None);
+    loop {
+        tokio::select! {
+            event = desk.room_event() => desk.hear(event),
+            command = commands.recv() => match command {
+                Some(command) => desk.handle::<M>(command, None),
+                None => return,
+            },
+        }
     }
 }
 
@@ -559,7 +672,7 @@ mod tests {
             let wanted = |state: &State| matches!(state, State::Display(display) if wanted(display));
             let state = timeout(Duration::from_secs(10), self.states.wait_for(wanted)).await;
             match state.expect("the state never came").unwrap().clone() {
-                State::Display(display) => display,
+                State::Display(display) => *display,
                 State::Intro { .. } => unreachable!(),
             }
         }
@@ -824,6 +937,81 @@ mod tests {
         app.send(Command::SetDeleteOnReset(true));
         timeout(Duration::from_secs(1), app.notices.changed()).await.expect("nothing was told").unwrap();
         app.wait(|display| !display.delete_on_reset).await;
+    }
+
+    async fn posted(files: &mut watch::Receiver<Vec<u8>>) -> Vec<u8> {
+        timeout(Duration::from_secs(1), files.changed()).await.expect("nothing was sent").unwrap();
+        files.borrow_and_update().clone()
+    }
+
+    fn file_with(stars: u8) -> Vec<u8> {
+        let mut file = vec![0; 0x70];
+        file[FIRST_COURSE as usize] = stars;
+        file
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_room_replaces_the_file_and_shares_stars() {
+        let mut app = App::start();
+        app.game.set(SAVES + FIRST_COURSE, 0x0100_0000);
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        let (room, events, mut files) = Room::fake();
+        app.send(Command::Join(room));
+        sleep(TICK * 4).await;
+        assert!(!files.has_changed().unwrap(), "the old file must not reach the room");
+        events.send(RoomEvent::Joined).unwrap();
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 0).await;
+        assert_eq!(posted(&mut files).await, file_with(0));
+
+        events.send(RoomEvent::Received(file_with(0b110))).unwrap();
+        let display = app.wait(|display| display.save.byte(FIRST_COURSE) == 0b110).await;
+        assert_eq!(display.others, file_with(0b110));
+        sleep(TICK * 4).await;
+        assert!(!files.has_changed().unwrap(), "the room already knows these stars");
+
+        app.game.set(SAVES + FIRST_COURSE, 0x0700_0000);
+        assert_eq!(posted(&mut files).await, file_with(0b111));
+        events.send(RoomEvent::Received(file_with(0b1000))).unwrap();
+        assert_eq!(posted(&mut files).await, file_with(0b1111));
+        assert_eq!(app.wait(|display| display.save.byte(FIRST_COURSE) == 0b1111).await.others, file_with(0b1110));
+
+        app.send(Command::ForgetOthers);
+        app.wait(|display| display.others.is_empty()).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_room_outlives_the_emulator_but_not_its_hack() {
+        let mut app = App::start();
+        app.restart_as("First").await;
+        app.wait(|_| true).await;
+        let (room, events, mut files) = Room::fake();
+        app.send(Command::Join(room));
+        events.send(RoomEvent::Joined).unwrap();
+        posted(&mut files).await;
+        app.restart_as("Second").await;
+        app.game.set(SAVES + FIRST_COURSE, 0x0100_0000);
+        events.send(RoomEvent::Received(file_with(0b10))).unwrap();
+        sleep(SEARCH_PAUSE * 3).await;
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        assert!(!files.has_changed().unwrap());
+
+        app.restart_as("First").await;
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 0b10).await;
+        assert_eq!(posted(&mut files).await, file_with(0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_login_is_told_and_leaves_the_file_alone() {
+        let mut app = App::start();
+        app.game.set(SAVES + FIRST_COURSE, 0x0100_0000);
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        let (room, events, files) = Room::fake();
+        app.send(Command::Join(room));
+        events.send(RoomEvent::Refused("wrong password".to_owned())).unwrap();
+        timeout(Duration::from_secs(1), app.notices.changed()).await.expect("nothing was told").unwrap();
+        sleep(TICK * 4).await;
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        assert!(files.borrow().is_empty());
     }
 
     #[test]

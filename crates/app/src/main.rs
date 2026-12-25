@@ -7,6 +7,7 @@ mod layouts;
 mod painter;
 mod session;
 mod settings;
+mod sync;
 mod window;
 
 use std::time::Duration;
@@ -20,6 +21,7 @@ use tokio::sync::{mpsc, watch};
 use crate::files::Files;
 use crate::layouts::Layouts;
 use crate::session::Desk;
+use crate::sync::Status;
 use crate::window::{DEFAULT_SIZE, Window};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -32,11 +34,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (command_sender, commands) = mpsc::unbounded_channel();
     let (state_sender, states) = watch::channel(Intro::default().into());
     let (notice_sender, notices) = watch::channel(String::new());
+    let (room_sender, room) = watch::channel(Status::default());
     let files = Files {
         runtime: runtime.handle().clone(),
         commands: command_sender,
         notices: notice_sender.clone(),
         layouts: layouts.clone(),
+        room: room_sender,
     };
 
     let desk = Desk::new(layouts.clone(), notice_sender.clone());
@@ -57,11 +61,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Star Display",
         options,
         Box::new(move |cc| {
-            let (ctx, mut changes, mut told) = (cc.egui_ctx.clone(), states.clone(), notices.clone());
+            let ctx = cc.egui_ctx.clone();
+            let (mut changes, mut told, mut room) = (states.clone(), notices.clone(), room.clone());
             handle.spawn(async move {
                 while tokio::select! {
                     changed = changes.changed() => changed.is_ok(),
                     changed = told.changed() => changed.is_ok(),
+                    changed = room.changed() => changed.is_ok(),
                 } {
                     ctx.request_repaint();
                 }

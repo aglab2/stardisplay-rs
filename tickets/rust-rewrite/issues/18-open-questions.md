@@ -17,3 +17,4 @@
 - [ ] **Warp window:** "The End" warps to level 1 in C#, ours to the real level (0x19). Keep?
 - [ ] **Empty stars:** C# turns "empty stars" off when icons, or even only an extra star, are imported. We do the same. Is that a bug to fix?
 - [ ] **Recolor:** after recoloring, C# keeps the old color for the extra star of Layouts without their own. We recolor it too. Keep?
+- [ ] **Room and another Hack:** C# keeps sharing after another Hack is loaded, so one Hack's stars end up in the save of the other. Ours pauses until the Room's Hack is back. Keep?

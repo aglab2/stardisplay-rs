@@ -1,7 +1,7 @@
 use crate::layout::{Layout, StarData};
 use crate::locate::SaveLocation;
 use crate::memory::{N64Memory, ReadError, WriteError, ram_bytes, ram_u32};
-use crate::save::SaveFile;
+use crate::save::{Merge, SaveFile};
 
 const STAR_COUNT: u32 = 0x33_b21a;
 const HEALTH: u32 = 0x33_b21e;
@@ -30,6 +30,7 @@ pub enum SaveEdit {
     ToggleStars(StarData),
     ToggleFlags([u8; 3]),
     Complete,
+    Clear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,14 +57,36 @@ impl SaveLocation {
     }
 
     pub fn edit(&self, mem: &impl N64Memory, slot: u8, edit: SaveEdit, layout: &Layout) -> Result<(), EditError> {
+        self.change(mem, slot, layout, |save| match edit {
+            SaveEdit::ToggleStars(stars) => save.toggle(stars.offset, stars.mask),
+            SaveEdit::ToggleFlags(bits) => save.toggle_flags(bits),
+            SaveEdit::Complete => save.complete(layout),
+            SaveEdit::Clear => *save = SaveFile::empty(save.bytes().len()),
+        })?;
+        Ok(())
+    }
+
+    pub fn merge(
+        &self,
+        mem: &impl N64Memory,
+        slot: u8,
+        received: &[u8],
+        layout: &Layout,
+    ) -> Result<(SaveFile, Merge), EditError> {
+        self.change(mem, slot, layout, |save| save.merge(received))
+    }
+
+    fn change<T>(
+        &self,
+        mem: &impl N64Memory,
+        slot: u8,
+        layout: &Layout,
+        change: impl FnOnce(&mut SaveFile) -> T,
+    ) -> Result<(SaveFile, T), EditError> {
         let (addr, size) = self.file(slot)?;
         let old = SaveFile::new(ram_bytes(mem, addr, size as usize)?);
         let mut new = old.clone();
-        match edit {
-            SaveEdit::ToggleStars(stars) => new.toggle(stars.offset, stars.mask),
-            SaveEdit::ToggleFlags(bits) => new.toggle_flags(bits),
-            SaveEdit::Complete => new.complete(layout),
-        }
+        let result = change(&mut new);
         if !self.is_decomp() {
             write_u16(mem, STAR_COUNT, new.star_count(layout) as u16)?;
         }
@@ -73,7 +96,7 @@ impl SaveLocation {
                 mem.write_ram(addr, &[u32::from_be_bytes(*new)])?;
             }
         }
-        Ok(())
+        Ok((new, result))
     }
 
     pub fn clear(&self, mem: &impl N64Memory, slot: u8) -> Result<(), EditError> {
