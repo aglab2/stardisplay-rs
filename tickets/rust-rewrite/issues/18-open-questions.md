@@ -23,5 +23,5 @@
 - [x] **Star count:** C# pads it to `  2/182`, which centers the slash instead of the text. The user found that wrong, ours centers the text.
 - [ ] **Only collectables:** C# counts the totals down while measuring the height, then draws from what is left, such as `0/-4`. Seen when its drawing code was run under mono. Ours shows the real numbers. Keep?
 - [x] **MIPS interpreter:** used only to find the save buffer. C# scales load and store offsets by 4, reads the wrong half in `LH`/`LHU`, gets signs wrong in `LB`, `ANDI` and `SLTIU`, swaps the results of `DIV`, lacks `SLL`, can write register 0 and loses stores. All corrected in ours. The result is the same as in C# for all 5 dumps in `fixtures`.
-- [x] **Last star outline:** the blur of C# counts one neighbour twice and skips another. Corrected in ours, and `tools/record-golden/run.sh` corrects the same line of C# before recording.
+- [x] **Last star outline:** the blur of C# counts one neighbour twice and skips another. Corrected in ours, and the same line of C# was corrected before `golden.tsv` was recorded.
 - [x] **Space for collectables:** C# checks the panels twice instead of the red coins. This never changes the result, so only our code was tidied.

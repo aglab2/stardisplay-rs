@@ -1,4 +1,4 @@
 /target
 /SM64StarDisplay/
-# Local test data: game code and third-party files, see tools/record-golden/run.sh
+# Local test data: game code and third-party files
 /fixtures/

@@ -1,6 +1,6 @@
 I am learning how to use skills in `.claude/skills` folder.
 
-This project is a Rust rewrite of Star Display. The golden implementation is the C# code in `SM64StarDisplay` (gitignored). You must cross reference your implementation with it. Golden means matching behaviour, not pixels. When the original looks buggy, ask me instead of silently copying or fixing it.
+This project is a Rust rewrite of Star Display, and the port from C# is finished. Keep the behaviour it has now: a copied quirk is changed only when I say so. When something looks buggy, ask me instead of silently fixing it.
 
 Vocabulary is in `GLOSSARY.md`. Decisions are in `docs/adr`; read them before touching Sync, the session task or the elevator.
 
@@ -14,11 +14,9 @@ Avoid using comments in the code, doc comments included. We are experts - I know
 
 `crates/core` is pure logic: no OS, GUI or network. `crates/emulator` accesses emulator memory. `crates/elevator` is the only code that runs with extra rights, so keep it tiny. `crates/app` is everything else.
 
-Real-data testing is mandatory: anything that reads a ROM, a RAM dump or a layout must be recorded from the C# code into `crates/core/tests/golden.tsv` and compared in `crates/core/tests/golden.rs`. Unit tests on synthetic bytes alone are not enough. Inputs live in `fixtures/{dumps,roms,layouts}` (gitignored; the golden tests skip what is missing). To record, with mono and `csc` installed:
+Real-data testing is mandatory: anything that reads a ROM, a RAM dump or a layout must be compared with `crates/core/tests/golden.tsv` in `crates/core/tests/golden.rs`. Unit tests on synthetic bytes alone are not enough. Inputs live in `fixtures/{dumps,roms,layouts}` (gitignored; the golden tests skip what is missing).
 
-    tools/record-golden/run.sh SM64StarDisplay <Newtonsoft.Json.dll> > crates/core/tests/golden.tsv
-
-Review the diff of `golden.tsv`: every changed line must be explained by your change.
+The existing lines of `golden.tsv` were recorded from the C# code, which can no longer be run here. Never change one just to make a test pass: every changed line must be explained by an intended change of behaviour. Check the values of new lines by other means than the code under test.
 
 Emulator changes must be tried on a running emulator with `cargo run --release -p stardisplay-emulator --example probe <rom>`.
 
