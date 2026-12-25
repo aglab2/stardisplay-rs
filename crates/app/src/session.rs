@@ -69,6 +69,7 @@ pub struct Display {
     pub other_hack_waits: bool,
     pub save: SaveFile,
     pub others: Vec<u8>,
+    pub sharing_paused: Option<String>,
     pub target: Target,
     pub collectables: Collectables,
     pub level: Option<u8>,
@@ -129,6 +130,8 @@ enum Phase {
 struct Membership {
     room: Room,
     rom_name: String,
+    rom_checksum: u16,
+    paused: Option<String>,
     phase: Phase,
     received: Vec<Vec<u8>>,
 }
@@ -249,8 +252,14 @@ impl Desk {
                 if !session.memory.can_write() {
                     return Err("The game cannot be changed, so no room can be joined.".to_owned());
                 }
-                let rom_name = session.rom_name.clone();
-                self.room = Some(Membership { room, rom_name, phase: Phase::LoggingIn, received: Vec::new() });
+                self.room = Some(Membership {
+                    room,
+                    rom_name: session.rom_name.clone(),
+                    rom_checksum: session.rom_checksum,
+                    paused: None,
+                    phase: Phase::LoggingIn,
+                    received: Vec::new(),
+                });
             }
             Command::LeaveRoom => self.room = None,
             Command::ForgetOthers => self.others.clear(),
@@ -399,8 +408,22 @@ impl<M: N64Memory> Session<M> {
     fn share(&mut self, desk: &mut Desk, save: &mut SaveFile) -> Result<(), EditError> {
         let Some(membership) = &mut desk.room else { return Ok(()) };
         // Unlike C#, stars never travel between different hacks
-        let logged_in = membership.phase != Phase::LoggingIn;
-        if !logged_in || membership.rom_name != self.rom_name || !self.memory.can_write() {
+        let paused = if membership.rom_name != self.rom_name {
+            Some(format!("This room is for {}.", membership.rom_name))
+        } else if membership.rom_checksum != self.rom_checksum {
+            Some(format!("This room is for another version of {}.", membership.rom_name))
+        } else if !self.memory.can_write() {
+            Some("The game cannot be changed.".to_owned())
+        } else {
+            None
+        };
+        if membership.paused != paused {
+            if let Some(why) = &paused {
+                desk.notices.send_replace(format!("Sharing stars is paused. {why}"));
+            }
+            membership.paused = paused;
+        }
+        if membership.paused.is_some() || membership.phase == Phase::LoggingIn {
             return Ok(());
         }
         if membership.phase == Phase::MustClear {
@@ -450,6 +473,7 @@ impl<M: N64Memory> Session<M> {
             rom_name: self.rom_name.clone(),
             save: snapshot.save,
             others: desk.others.clone(),
+            sharing_paused: desk.room.as_ref().and_then(|membership| membership.paused.clone()),
             target: Target { session: self.number, slot: desk.slot },
             collectables: snapshot.play.map(|play| self.collectables(&play)).unwrap_or_default(),
             level: snapshot.play.map(|play| play.level),
@@ -609,7 +633,8 @@ mod tests {
                 code_addr: CODE,
                 code: vec![0xc0de],
             };
-            Some(Session::new(self.clone(), location, self.rom(), 0, layout))
+            let checksum = self.0.lock().unwrap().as_ref()?.get(&CHECKSUM).copied().unwrap_or(0);
+            Some(Session::new(self.clone(), location, self.rom(), checksum as u16, layout))
         }
     }
 
@@ -993,12 +1018,37 @@ mod tests {
         app.game.set(SAVES + FIRST_COURSE, 0x0100_0000);
         events.send(RoomEvent::Received(file_with(0b10))).unwrap();
         sleep(SEARCH_PAUSE * 3).await;
-        app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        let display = app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        assert_eq!(display.sharing_paused.as_deref(), Some("This room is for First."));
+        assert_eq!(*app.notices.borrow_and_update(), "Sharing stars is paused. This room is for First.");
         assert!(!files.has_changed().unwrap());
 
         app.restart_as("First").await;
-        app.wait(|display| display.save.byte(FIRST_COURSE) == 0b10).await;
+        let display = app.wait(|display| display.save.byte(FIRST_COURSE) == 0b10).await;
+        assert_eq!(display.sharing_paused, None);
         assert_eq!(posted(&mut files).await, file_with(0));
+        assert!(!app.notices.has_changed().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hacks_of_the_same_name_do_not_share_a_room() {
+        let mut app = App::start();
+        app.wait(|_| true).await;
+        let (room, events, mut files) = Room::fake();
+        app.send(Command::Join(room));
+        events.send(RoomEvent::Joined).unwrap();
+        posted(&mut files).await;
+        app.game.set(CHECKSUM, 0xbeef);
+        app.game.set(SAVES + FIRST_COURSE, 0x0100_0000);
+        events.send(RoomEvent::Received(file_with(0b10))).unwrap();
+        let display = app.wait(|display| display.sharing_paused.is_some()).await;
+        assert!(display.sharing_paused.unwrap().starts_with("This room is for another version of"));
+        sleep(TICK * 4).await;
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        assert!(!files.has_changed().unwrap());
+
+        app.game.set(CHECKSUM, 0);
+        app.wait(|display| display.sharing_paused.is_none() && display.save.byte(FIRST_COURSE) == 0b11).await;
     }
 
     #[tokio::test(start_paused = true)]

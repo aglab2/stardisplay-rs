@@ -21,4 +21,4 @@ Note: tried with a real game, the Go server and the unchanged `SyncManager.cs` u
 - `sync.rs` speaks the protocol in its own tasks and hands over `RoomEvent`s, one more branch of the `select!`. `Session::share` clears, sends and merges.
 - Nothing may be sent between "Login" and the answer, or the old file ends up in the Room and comes back.
 - A reply can carry several files. All are merged, while C# keeps only the last. An expired login is renewed with the password, C# retries forever without a pause.
-- While another Hack runs, nothing is shared. C# mixes the stars of both (asked in ticket 18).
+- While another Hack runs, nothing is shared. C# mixes the stars of both. A Room belongs to the ROM name and checksum it was joined with; `Display::sharing_paused` says why sharing is paused.

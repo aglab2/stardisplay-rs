@@ -416,7 +416,11 @@ impl Window {
         }
         self.offer_update(ctx);
         if self.show_sync {
-            self.show_sync = !sync_window(ctx, &mut self.address, &self.files);
+            let paused = match state {
+                State::Display(display) => display.sharing_paused.as_deref(),
+                State::Intro { .. } => None,
+            };
+            self.show_sync = !sync_window(ctx, &mut self.address, &self.files, paused);
         }
         if self.show_settings {
             self.settings_window(ctx);

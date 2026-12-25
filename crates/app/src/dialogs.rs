@@ -237,7 +237,7 @@ impl WarpWindow {
     }
 }
 
-pub fn sync_window(ctx: &Context, address: &mut Address, files: &Files) -> bool {
+pub fn sync_window(ctx: &Context, address: &mut Address, files: &Files, paused: Option<&str>) -> bool {
     let status = files.room.borrow().clone();
     child_window(ctx, "sync", "Sync", vec2(300.0, 230.0), |ui| {
         ui.add_enabled_ui(status == Status::Outside, |ui| {
@@ -265,7 +265,10 @@ pub fn sync_window(ctx: &Context, address: &mut Address, files: &Files) -> bool 
         ui.label(match &status {
             Status::Outside => String::new(),
             Status::Joining => "Logging in...".to_owned(),
-            Status::Inside => "Logged in".to_owned(),
+            Status::Inside => match paused {
+                Some(why) => format!("Logged in, but sharing is paused. {why}"),
+                None => "Logged in".to_owned(),
+            },
             Status::Disconnected(error) => format!("Not connected, trying again: {error}"),
         });
     })
