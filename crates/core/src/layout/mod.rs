@@ -1,8 +1,10 @@
 mod advanced;
+mod edit;
 mod jsml;
 
 use crate::icon::Icon;
 
+pub use edit::Line;
 pub use jsml::LayoutError;
 
 const DEFAULT_STARS_SHOWN: u8 = 7;

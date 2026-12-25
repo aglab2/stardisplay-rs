@@ -2,6 +2,7 @@ use std::io::Cursor;
 
 const SVG_SIZE: u32 = 64;
 const MAX_SIZE: u32 = 4096;
+const REDUCED_SIZE: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("not a usable image: {0}")]
@@ -117,6 +118,52 @@ impl Icon {
             let (h, s, l) = to_hsl(rgb);
             from_hsl(h, (s + 0.1).min(1.0), l)
         })
+    }
+
+    pub fn hue(&self) -> f64 {
+        let pixels = self.rgba.as_chunks::<4>().0;
+        let average = |channel: usize| {
+            let sum: u64 = pixels.iter().map(|pixel| pixel[channel] as u64).sum();
+            (sum / pixels.len().max(1) as u64) as u8
+        };
+        to_hsl([average(0), average(1), average(2)]).0 / 6.0
+    }
+
+    pub fn with_hue(&self, hue: f64) -> Self {
+        let shift = hue - self.hue();
+        self.map(|rgb| {
+            let (h, s, l) = to_hsl(rgb);
+            let mut h = h / 6.0 + shift;
+            if h < 0.0 {
+                h += 1.0;
+            }
+            if h > 1.0 {
+                h -= 1.0;
+            }
+            from_hsl(h * 6.0, s, l)
+        })
+    }
+
+    pub fn reduced(&self) -> Self {
+        if (self.width, self.height) == (REDUCED_SIZE, REDUCED_SIZE) {
+            return self.clone();
+        }
+        let scaled = |pixel: &[u8; 4]| {
+            // Half of the range is left free, because the filter overshoots and `resize` clips at 1
+            let alpha = pixel[3] as f32 / 255.0 / 2.0;
+            [pixel[0], pixel[1], pixel[2]].map(|c| c as f32 / 255.0 * alpha).into_iter().chain([alpha])
+        };
+        let pixels = self.rgba.as_chunks::<4>().0.iter().flat_map(scaled).collect();
+        let image =
+            image::Rgba32FImage::from_raw(self.width, self.height, pixels).expect("the buffer matches the size");
+        let filter = image::imageops::FilterType::CatmullRom;
+        let small = image::imageops::resize(&image, REDUCED_SIZE, REDUCED_SIZE, filter);
+        let rgba = small.pixels().flat_map(|pixel| {
+            let [r, g, b, alpha] = pixel.0;
+            let color = |c: f32| if alpha > 0.0 { c / alpha } else { 0.0 };
+            [color(r), color(g), color(b), alpha * 2.0].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+        });
+        Self { width: REDUCED_SIZE, height: REDUCED_SIZE, rgba: rgba.collect() }
     }
 
     pub fn hollowed(&self, size: i32) -> Self {
@@ -243,6 +290,17 @@ mod tests {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>"#;
         let icon = Icon::decode(svg).unwrap();
         assert_eq!(icon.rgba()[..4], [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn reducing_keeps_colours_at_transparent_edges() {
+        let pixels = (0..40 * 40).flat_map(|i| if i % 40 < 21 { [200, 100, 50, 255] } else { [0, 0, 0, 0] });
+        let small = Icon { width: 40, height: 40, rgba: pixels.collect() }.reduced();
+        assert_eq!((small.width, small.height, small.rgba.len()), (20, 20, 1600));
+        for pixel in small.rgba.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 0) {
+            assert_eq!(pixel[..3], [200, 100, 50]);
+        }
+        assert_eq!(Icon::default().reduced().width(), 20);
     }
 
     #[test]

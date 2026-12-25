@@ -36,17 +36,28 @@ fn file_name(rom_name: &str) -> Option<String> {
     usable.then(|| format!("{rom_name}.jsml"))
 }
 
-fn read(path: &Path) -> Option<Layout> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
-                eprintln!("{}: {error}", path.display());
-            }
-            return None;
-        }
-    };
-    Layout::parse(&text).inspect_err(|error| eprintln!("{}: {error}", path.display())).ok()
+pub fn read(path: &Path) -> Result<Layout, String> {
+    let failed = |error: &dyn std::fmt::Display| format!("{} cannot be loaded: {error}", path.display());
+    let text = fs::read_to_string(path).map_err(|error| failed(&error))?;
+    Layout::parse(&text).map_err(|error| failed(&error))
+}
+
+pub fn write(path: &Path, layout: &Layout) -> Result<(), String> {
+    let mut layout = layout.clone();
+    layout.trim();
+    let result = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| replace(path, &layout.to_jsml()));
+    result.map_err(|error| format!("{} cannot be saved: {error}", path.display()))
+}
+
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    let mut unfinished = path.as_os_str().to_owned();
+    unfinished.push(format!(".{}.part", std::process::id()));
+    fs::write(&unfinished, text)?;
+    fs::rename(unfinished, path)
+}
+
+fn read_if_present(path: &Path) -> Option<Result<Layout, String>> {
+    path.exists().then(|| read(path))
 }
 
 impl Layouts {
@@ -58,9 +69,22 @@ impl Layouts {
         }
     }
 
-    pub fn load(&self, rom_name: &str) -> Option<Layout> {
-        let name = file_name(rom_name)?;
-        read(&self.own.join(&name)).or_else(|| read(&self.downloaded.join(&name)))
+    pub fn own_folder(&self) -> &Path {
+        &self.own
+    }
+
+    pub fn own_path(&self, rom_name: &str) -> Option<PathBuf> {
+        Some(self.own.join(file_name(rom_name)?))
+    }
+
+    pub fn load(&self, rom_name: &str) -> Result<Option<Layout>, String> {
+        let Some(name) = file_name(rom_name) else { return Ok(None) };
+        let own = read_if_present(&self.own.join(&name));
+        own.or_else(|| read_if_present(&self.downloaded.join(&name))).transpose()
+    }
+
+    pub fn load_downloaded(&self, rom_name: &str) -> Option<Layout> {
+        read(&self.downloaded.join(file_name(rom_name)?)).ok()
     }
 
     pub async fn download(self, rom_name: String) -> Option<Layout> {
@@ -101,9 +125,7 @@ impl Layouts {
 
     fn save(&self, name: &str, text: &str) -> io::Result<()> {
         fs::create_dir_all(&self.downloaded)?;
-        let unfinished = self.downloaded.join(format!("{name}.{}.part", std::process::id()));
-        fs::write(&unfinished, text)?;
-        fs::rename(unfinished, self.downloaded.join(name))
+        replace(&self.downloaded.join(name), text)
     }
 }
 
@@ -171,14 +193,26 @@ mod tests {
     fn the_users_own_layout_comes_first() {
         let folder = Folder::new();
         let layouts = Layouts::new(&folder.0);
-        assert_eq!(layouts.load("ASA"), None);
+        assert_eq!(layouts.load("ASA"), Ok(None));
         layouts.save("ASA.jsml", &jsml(5)).unwrap();
-        assert_eq!(layouts.load("ASA").unwrap().stars_shown, 5);
+        assert_eq!(layouts.load("ASA").unwrap().unwrap().stars_shown, 5);
         fs::create_dir_all(&layouts.own).unwrap();
         fs::write(layouts.own.join("ASA.jsml"), jsml(6)).unwrap();
-        assert_eq!(layouts.load("ASA").unwrap().stars_shown, 6);
+        assert_eq!(layouts.load("ASA").unwrap().unwrap().stars_shown, 6);
         fs::write(layouts.own.join("ASA.jsml"), "{").unwrap();
-        assert_eq!(layouts.load("ASA").unwrap().stars_shown, 5);
+        assert!(layouts.load("ASA").is_err());
+        assert_eq!(layouts.load_downloaded("ASA").unwrap().stars_shown, 5);
+    }
+
+    #[test]
+    fn saved_layouts_have_no_blank_lines_at_the_end() {
+        let folder = Folder::new();
+        let path = folder.0.join("new folder/a.jsml");
+        let mut layout = Layout::default();
+        layout.prepare_for_edit();
+        write(&path, &layout).unwrap();
+        assert_eq!(read(&path), Ok(Layout::default()));
+        assert!(write(Path::new("/dev/null/a.jsml"), &layout).is_err());
     }
 
     #[tokio::test]
@@ -189,7 +223,7 @@ mod tests {
         layouts.repository = url;
         let layout = layouts.clone().download("Build#3313 V0.3 100%?".to_owned()).await.unwrap();
         assert_eq!(layout.stars_shown, 5);
-        assert_eq!(layouts.load("Build#3313 V0.3 100%?"), Some(layout));
+        assert_eq!(layouts.load("Build#3313 V0.3 100%?"), Ok(Some(layout)));
         assert_eq!(fs::read_dir(&layouts.downloaded).unwrap().count(), 1);
         assert!(!layouts.own.exists());
 

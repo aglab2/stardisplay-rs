@@ -115,6 +115,33 @@ namespace StarDisplay
             Console.WriteLine("layout\t" + Path.GetFileName(file) + "\t" + res);
         }
 
+        // The loops of ColorPicker, which is a form and cannot be compiled here
+        static Bitmap Recolor(Bitmap img, double expectedHue)
+        {
+            int r = 0, g = 0, b = 0;
+            for (int i = 0; i < img.Width; i++)
+                for (int j = 0; j < img.Height; j++)
+                {
+                    Color c = img.GetPixel(i, j);
+                    r += c.R; g += c.G; b += c.B;
+                }
+            r /= img.Width * img.Height; g /= img.Width * img.Height; b /= img.Width * img.Height;
+            ColorRGB.RGB2HSL(new ColorRGB(Color.FromArgb(r, g, b)), out double midHue, out double _, out double __);
+            var newImg = new Bitmap(img);
+            for (int i = 0; i < img.Width; i++)
+                for (int j = 0; j < img.Height; j++)
+                {
+                    Color c = img.GetPixel(i, j);
+                    ColorRGB.RGB2HSL(new ColorRGB(c), out double h, out double s, out double v);
+                    h += expectedHue - midHue;
+                    if (h < 0) h += 1;
+                    if (h > 1) h -= 1;
+                    Color o = ColorRGB.HSL2RGB(h, s, v);
+                    newImg.SetPixel(i, j, Color.FromArgb(c.A, o.R, o.G, o.B));
+                }
+            return newImg;
+        }
+
         static void Icons(string testIcon)
         {
             var ld = LayoutDescriptionEx.GenerateDefault();
@@ -129,6 +156,10 @@ namespace StarDisplay
             Console.WriteLine("icon\tempty alpha\t" + Hash(Rgba(ld.darkStar).Where((_, i) => i % 4 == 3).ToArray()));
             ld.SaturateStar();
             Console.WriteLine("icon\tsaturated\t" + Hash(Rgba(ld.goldStar)));
+
+            var gold = new Bitmap(testIcon);
+            foreach (double hue in new[] { 0.0, 0.3, 0.55, 0.95 })
+                Console.WriteLine("icon\thue " + hue.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "\t" + Hash(Rgba(Recolor(gold, hue))));
 
             var back = JsonConvert.DeserializeObject<LayoutDescriptionEx>("{\"courseDescription\":[],\"secretDescription\":[],\"redOutline\":null}");
             Console.Error.WriteLine("null redOutline loads as: " + (back.redOutline == null ? "null" : "an icon, equal to gold star: " + (Hash(Rgba(back.redOutline)) == Hash(Rgba(Resource.gold_star)))));

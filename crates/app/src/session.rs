@@ -1,24 +1,40 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use stardisplay_core::layout::Layout;
+use stardisplay_core::icon::Icon;
+use stardisplay_core::layout::{Icons, Layout};
 use stardisplay_core::locate::SaveLocation;
 use stardisplay_core::memory::N64Memory;
 use stardisplay_core::rom::{Rom, Totals};
 use stardisplay_core::save::SaveFile;
 use stardisplay_core::scene::{Intro, LastStar, Options, Window};
-use stardisplay_core::snapshot::{Collectables, Play, Snapshot, SnapshotError};
+use stardisplay_core::snapshot::{self, Collectables, Play, Snapshot, SnapshotError};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval, sleep};
+
+use crate::layouts::{self, Layouts};
 
 const TICK: Duration = Duration::from_millis(30);
 const SEARCH_PAUSE: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub type Notices = watch::Sender<String>;
+pub type Edit = Box<dyn FnOnce(&mut Layout) -> Result<(), String> + Send>;
+
 pub enum Command {
     PickFile(u8),
     Scroll(i32),
     ResetHighlight,
+    SetMaxRows(usize),
+    SetEditing(bool),
+    Edit(Edit),
+    IconsFromGame,
+    LoadLayout,
+    LoadDefaultLayout,
+    OpenLayout(PathBuf),
+    SaveLayout,
+    SaveLayoutAs(PathBuf),
+    LeaveLayout { save: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,12 +46,15 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Display {
     pub layout: Arc<Layout>,
+    pub layout_of: String,
+    pub other_hack_waits: bool,
     pub save: SaveFile,
     pub slot: u8,
     pub collectables: Collectables,
     pub level: Option<u8>,
     pub last_star: LastStar,
     pub first_row: usize,
+    pub decomp: bool,
 }
 
 impl From<Intro> for State {
@@ -52,50 +71,193 @@ pub fn publish(states: &watch::Sender<State>, state: State) {
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    None,
+    Chosen,
+    Edited,
+}
+
+struct Document {
+    rom_name: String,
+    layout: Arc<Layout>,
+    change: Change,
+}
+
+pub struct Desk {
+    layouts: Layouts,
+    notices: Notices,
+    slot: u8,
+    max_rows: usize,
+    editing: bool,
+    document: Option<Document>,
+}
+
+fn trimmed(layout: &Layout) -> Layout {
+    let mut layout = layout.clone();
+    layout.trim();
+    layout
+}
+
+impl Desk {
+    pub fn new(layouts: Layouts, notices: Notices) -> Self {
+        let max_rows = Options::default().max_rows;
+        Self { layouts, notices, slot: 0, max_rows, editing: false, document: None }
+    }
+
+    fn arrange(&self, mut layout: Layout) -> Arc<Layout> {
+        if self.editing {
+            layout.prepare_for_edit();
+        } else {
+            layout.trim();
+        }
+        Arc::new(layout)
+    }
+
+    fn set_layout(&mut self, layout: Layout, change: Change) {
+        let layout = self.arrange(layout);
+        if let Some(document) = &mut self.document {
+            (document.layout, document.change) = (layout, change);
+        }
+    }
+
+    fn open_for<M>(&mut self, session: &Session<M>) {
+        let keep = self.document.as_ref().is_some_and(|document| match document.change {
+            Change::None => false,
+            Change::Chosen => document.rom_name == session.rom_name,
+            Change::Edited => true,
+        });
+        if !keep {
+            let layout = self.arrange(session.found_layout.clone().unwrap_or_default());
+            self.document = Some(Document { rom_name: session.rom_name.clone(), layout, change: Change::None });
+        }
+    }
+
+    fn change_layout(&mut self, edit: impl FnOnce(&mut Layout) -> Result<(), String>) -> Result<(), String> {
+        let Some(document) = &self.document else { return Ok(()) };
+        let mut layout = (*document.layout).clone();
+        edit(&mut layout)?;
+        let same = trimmed(&layout) == trimmed(&document.layout);
+        let change = if same { document.change } else { Change::Edited };
+        self.set_layout(layout, change);
+        Ok(())
+    }
+
+    fn save(&mut self, path: Option<PathBuf>) -> Result<(), String> {
+        let Some(document) = &mut self.document else { return Ok(()) };
+        let own = path.is_none();
+        let path = path.or_else(|| self.layouts.own_path(&document.rom_name));
+        let path = path.ok_or("This hack has no usable name. Use Save As instead.")?;
+        layouts::write(&path, &document.layout)?;
+        document.change = if own { Change::None } else { Change::Chosen };
+        Ok(())
+    }
+
+    fn load(&mut self) -> Result<(), String> {
+        let Some(document) = &self.document else { return Ok(()) };
+        let layout = self.layouts.load(&document.rom_name)?;
+        let layout = layout.ok_or_else(|| {
+            format!("There is no layout for {}. Use Load From to open one from a file.", document.rom_name)
+        })?;
+        self.set_layout(layout, Change::None);
+        Ok(())
+    }
+
+    fn obey<M: N64Memory>(&mut self, command: Command, session: Option<&Session<M>>) -> Result<(), String> {
+        match command {
+            Command::PickFile(slot) => self.slot = slot,
+            Command::Scroll(_) | Command::ResetHighlight => {}
+            Command::SetMaxRows(rows) => self.max_rows = rows,
+            Command::SetEditing(editing) => {
+                self.editing = editing;
+                self.change_layout(|_| Ok(()))?;
+            }
+            Command::Edit(edit) => self.change_layout(edit)?,
+            Command::IconsFromGame => {
+                let icon = session.ok_or("No game is running.")?.star_icon()?;
+                self.change_layout(|layout| {
+                    layout.icons = Icons::replaced(&icon);
+                    Ok(())
+                })?;
+            }
+            Command::LoadLayout => self.load()?,
+            Command::LoadDefaultLayout => self.set_layout(Layout::default(), Change::Chosen),
+            Command::OpenLayout(path) => self.set_layout(layouts::read(&path)?, Change::Chosen),
+            Command::SaveLayout => self.save(None)?,
+            Command::SaveLayoutAs(path) => self.save(Some(path))?,
+            Command::LeaveLayout { save: true } => self.save(None)?,
+            Command::LeaveLayout { save: false } => {
+                if let Some(document) = &mut self.document {
+                    document.change = Change::None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle<M: N64Memory>(&mut self, command: Command, session: Option<&mut Session<M>>) {
+        let rows = if let Command::Scroll(rows) = command { rows } else { 0 };
+        if let Err(error) = self.obey(command, session.as_deref()) {
+            self.notices.send_replace(error);
+        }
+        if let Some(session) = session {
+            self.show(session, rows);
+        }
+    }
+
+    fn show<M: N64Memory>(&mut self, session: &mut Session<M>, scrolled: i32) {
+        if self.document.as_ref().is_none_or(|document| document.rom_name != session.rom_name) {
+            self.open_for(session);
+        }
+        if let Some(document) = &self.document {
+            session.layout = document.layout.clone();
+        }
+        session.window.rows = self.max_rows;
+        session.scroll(scrolled);
+        session.last_star.reset();
+    }
+
+    fn downloaded<M: N64Memory>(&mut self, layout: Layout, session: &mut Session<M>) {
+        session.found_layout = Some(layout);
+        if self.document.as_ref().is_some_and(|document| document.change == Change::None) {
+            self.open_for(session);
+            self.show(session, 0);
+        }
+    }
+}
+
 pub struct Session<M> {
     memory: M,
     location: SaveLocation,
     rom: Rom,
+    rom_name: String,
     rom_checksum: u16,
+    found_layout: Option<Layout>,
     layout: Arc<Layout>,
-    missing_layout: Option<String>,
     window: Window,
     last_star: LastStar,
     totals: Option<((u8, u8, u8), Totals)>,
 }
 
-impl<M: N64Memory> Session<M> {
+impl<M> Session<M> {
     pub fn new(memory: M, location: SaveLocation, rom: Rom, rom_checksum: u16, layout: Option<Layout>) -> Self {
         Self {
-            missing_layout: layout.is_none().then(|| rom.name()),
             memory,
             location,
+            rom_name: rom.name(),
             rom,
             rom_checksum,
-            layout: Arc::new(layout.unwrap_or_default()),
-            window: Window { first_row: 0, rows: Options::default().max_rows },
+            found_layout: layout,
+            layout: Arc::default(),
+            window: Window { first_row: 0, rows: 0 },
             last_star: LastStar::default(),
             totals: None,
         }
     }
 
-    fn tick(&mut self, slot: u8) -> Result<Option<Display>, SnapshotError> {
-        let Some(snapshot) = Snapshot::capture(&self.memory, &self.location, Some(&self.rom), slot)? else {
-            return Ok(None);
-        };
-        if snapshot.rom_checksum != self.rom_checksum {
-            return Err(SnapshotError::HackChanged);
-        }
-        self.last_star.update(&self.layout, self.window, &snapshot.save);
-        Ok(Some(Display {
-            layout: self.layout.clone(),
-            save: snapshot.save,
-            slot,
-            collectables: snapshot.play.map(|play| self.collectables(&play)).unwrap_or_default(),
-            level: snapshot.play.map(|play| play.level),
-            last_star: self.last_star.clone(),
-            first_row: self.window.first_row,
-        }))
+    fn scroll(&mut self, rows: i32) {
+        let end = self.layout.height().saturating_sub(self.window.rows);
+        self.window.first_row = self.window.first_row.saturating_add_signed(rows as isize).min(end);
     }
 
     fn collectables(&mut self, play: &Play) -> Collectables {
@@ -107,22 +269,44 @@ impl<M: N64Memory> Session<M> {
         self.totals = Some((place, totals));
         Collectables::new(play, totals)
     }
+}
 
-    fn use_layout(&mut self, layout: Layout) {
-        self.layout = Arc::new(layout);
-        self.last_star.reset();
-        self.scroll(0);
+impl<M: N64Memory> Session<M> {
+    fn star_icon(&self) -> Result<Icon, String> {
+        if self.location.is_decomp() {
+            return Err("Cannot extract assets from decomp ROM...".to_owned());
+        }
+        let texture = snapshot::star_texture(&self.memory).map_err(|error| error.to_string())?;
+        Ok(Icon::from_rgba16(&texture))
     }
 
-    fn scroll(&mut self, rows: i32) {
-        let end = self.layout.height().saturating_sub(self.window.rows);
-        self.window.first_row = self.window.first_row.saturating_add_signed(rows as isize).min(end);
+    fn tick(&mut self, desk: &Desk) -> Result<Option<Display>, SnapshotError> {
+        let snapshot = Snapshot::capture(&self.memory, &self.location, Some(&self.rom), desk.slot)?;
+        let Some(snapshot) = snapshot else { return Ok(None) };
+        if snapshot.rom_checksum != self.rom_checksum {
+            return Err(SnapshotError::HackChanged);
+        }
+        self.last_star.update(&self.layout, self.window, &snapshot.save);
+        let layout_of = desk.document.as_ref().map(|document| document.rom_name.clone()).unwrap_or_default();
+        Ok(Some(Display {
+            layout: self.layout.clone(),
+            other_hack_waits: layout_of != self.rom_name,
+            layout_of,
+            save: snapshot.save,
+            slot: desk.slot,
+            collectables: snapshot.play.map(|play| self.collectables(&play)).unwrap_or_default(),
+            level: snapshot.play.map(|play| play.level),
+            last_star: self.last_star.clone(),
+            first_row: self.window.first_row,
+            decomp: self.location.is_decomp(),
+        }))
     }
 }
 
 pub async fn run<M, A, D, F>(
     attach: A,
     download: D,
+    mut desk: Desk,
     mut commands: mpsc::UnboundedReceiver<Command>,
     states: watch::Sender<State>,
 ) where
@@ -131,13 +315,14 @@ pub async fn run<M, A, D, F>(
     M: N64Memory + Send + 'static,
     A: Fn(&watch::Sender<State>) -> Option<Session<M>> + Clone + Send + 'static,
 {
-    let mut slot = 0;
     loop {
         let mut session = tokio::select! {
             session = search(&attach, &states) => session,
-            () = wait_for_close(&mut commands, &mut slot) => return,
+            () = wait_for_close::<M>(&mut commands, &mut desk) => return,
         };
-        let download = session.missing_layout.take().map(&download);
+        desk.open_for(&session);
+        desk.show(&mut session, 0);
+        let download = session.found_layout.is_none().then(|| download(session.rom_name.clone()));
         let mut downloading = download.is_some();
         let downloaded = async {
             match download {
@@ -150,7 +335,7 @@ pub async fn run<M, A, D, F>(
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = ticks.tick() => match session.tick(slot) {
+                _ = ticks.tick() => match session.tick(&desk) {
                     Ok(Some(display)) => publish(&states, State::Display(display)),
                     Ok(None) => {}
                     Err(_) => break,
@@ -158,18 +343,13 @@ pub async fn run<M, A, D, F>(
                 layout = &mut downloaded, if downloading => {
                     downloading = false;
                     if let Some(layout) = layout {
-                        session.use_layout(layout);
+                        desk.downloaded(layout, &mut session);
                         ticks.reset_immediately();
                     }
                 }
                 command = commands.recv() => {
-                    match command {
-                        Some(Command::PickFile(picked)) => slot = picked,
-                        Some(Command::Scroll(rows)) => session.scroll(rows),
-                        Some(Command::ResetHighlight) => {}
-                        None => return,
-                    }
-                    session.last_star.reset();
+                    let Some(command) = command else { return };
+                    desk.handle(command, Some(&mut session));
                     ticks.reset_immediately();
                 }
             }
@@ -192,11 +372,9 @@ where
     }
 }
 
-async fn wait_for_close(commands: &mut mpsc::UnboundedReceiver<Command>, slot: &mut u8) {
+async fn wait_for_close<M: N64Memory>(commands: &mut mpsc::UnboundedReceiver<Command>, desk: &mut Desk) {
     while let Some(command) = commands.recv().await {
-        if let Command::PickFile(picked) = command {
-            *slot = picked;
-        }
+        desk.handle::<M>(command, None);
     }
 }
 
@@ -205,6 +383,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    use stardisplay_core::layout::{Line, Side};
     use stardisplay_core::memory::ReadError;
     use tokio::time::timeout;
 
@@ -238,6 +417,18 @@ mod tests {
             self.0.lock().unwrap().as_mut().unwrap().insert(addr, value);
         }
 
+        fn rename(&self, name: &str) {
+            for (index, bytes) in format!("{name:<20}").as_bytes().chunks(4).enumerate() {
+                self.set(0x20 + 4 * index as u32, u32::from_be_bytes(bytes.try_into().unwrap()));
+            }
+        }
+
+        fn rom(&self) -> Rom {
+            let mut words = vec![0; 16];
+            self.read_rom(0, &mut words).unwrap();
+            Rom::new(words.iter().flat_map(|word| word.to_be_bytes()).collect())
+        }
+
         fn attach(&self, layout: Option<Layout>) -> Option<Session<Self>> {
             self.0.lock().unwrap().as_ref()?;
             let location = SaveLocation {
@@ -247,7 +438,7 @@ mod tests {
                 code_addr: CODE,
                 code: vec![0xc0de],
             };
-            Some(Session::new(self.clone(), location, Rom::new(Vec::new()), 0, layout))
+            Some(Session::new(self.clone(), location, self.rom(), 0, layout))
         }
     }
 
@@ -270,6 +461,7 @@ mod tests {
         game: Game,
         commands: Option<mpsc::UnboundedSender<Command>>,
         states: watch::Receiver<State>,
+        notices: watch::Receiver<String>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -286,9 +478,13 @@ mod tests {
             let game = Game::new();
             let (commands, receiver) = mpsc::unbounded_channel();
             let (sender, states) = watch::channel(Intro::default().into());
+            let (notice_sender, notices) = watch::channel(String::new());
+            let folder = std::env::temp_dir().join(format!("stardisplay-session-test-{}", std::process::id()));
+            let desk = Desk::new(Layouts::new(&folder), notice_sender);
             let attached = game.clone();
-            let task = tokio::spawn(run(move |_: &_| attached.attach(layout.clone()), download, receiver, sender));
-            Self { game, commands: Some(commands), states, task }
+            let task =
+                tokio::spawn(run(move |_: &_| attached.attach(layout.clone()), download, desk, receiver, sender));
+            Self { game, commands: Some(commands), states, notices, task }
         }
 
         fn send(&self, command: Command) {
@@ -400,9 +596,119 @@ mod tests {
         assert_eq!(*tries.lock().unwrap(), 2);
     }
 
+    fn relabel(text: &'static str) -> Command {
+        Command::Edit(Box::new(move |layout| {
+            layout.set_line(Side::Left, 0, Line::Text(text.to_owned()));
+            Ok(())
+        }))
+    }
+
+    fn title(display: &Display) -> String {
+        match display.layout.line(Side::Left, 0) {
+            Some(Line::Text(text)) => text,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    impl App {
+        async fn restart_as(&mut self, name: &str) {
+            self.game.exit();
+            self.wait_for_intro().await;
+            self.game.start();
+            self.game.rename(name);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn edits_survive_the_emulator_closing() {
+        let mut app = App::start();
+        app.wait(|_| true).await;
+        app.send(relabel("Mine"));
+        app.wait(|display| title(display) == "Mine").await;
+        app.restart_as("").await;
+        let display = app.wait(|_| true).await;
+        assert_eq!((title(&display).as_str(), display.other_hack_waits), ("Mine", false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_hack_asks_before_edits_are_dropped() {
+        let mut app = App::start();
+        app.wait(|_| true).await;
+        app.restart_as("First").await;
+        app.wait(|display| display.layout_of == "First").await;
+        app.send(relabel("Mine"));
+        app.wait(|display| title(display) == "Mine").await;
+        app.restart_as("Second").await;
+        let display = app.wait(|_| true).await;
+        assert_eq!((display.layout_of.as_str(), title(&display).as_str()), ("First", "Mine"));
+        assert!(display.other_hack_waits);
+        app.send(Command::LeaveLayout { save: false });
+        let display = app.wait(|display| !display.other_hack_waits).await;
+        assert_eq!((display.layout_of.as_str(), title(&display).as_str()), ("Second", "Main Courses"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_download_does_not_replace_edits() {
+        let mut app = App::start_with(None, |_| async {
+            sleep(Duration::from_secs(5)).await;
+            Some(Layout { stars_shown: 5, ..Layout::default() })
+        });
+        app.wait(|_| true).await;
+        app.send(relabel("Mine"));
+        app.wait(|display| title(display) == "Mine").await;
+        sleep(Duration::from_secs(20)).await;
+        let State::Display(display) = app.states.borrow().clone() else { panic!() };
+        assert_eq!(title(&display), "Mine");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failures_are_told_and_change_nothing() {
+        let mut app = App::start();
+        let before = app.wait(|_| true).await;
+        for command in [
+            Command::OpenLayout("/nonexistent/a.jsml".into()),
+            Command::SaveLayoutAs("/dev/null/a.jsml".into()),
+            Command::SaveLayout,
+            Command::Edit(Box::new(|layout| {
+                layout.groups.clear();
+                Err("no".to_owned())
+            })),
+        ] {
+            app.send(command);
+            timeout(Duration::from_secs(1), app.notices.changed()).await.expect("nothing was told").unwrap();
+            assert!(!app.notices.borrow_and_update().is_empty());
+        }
+        sleep(TICK * 2).await;
+        let State::Display(after) = app.states.borrow().clone() else { panic!() };
+        assert_eq!(after.layout, before.layout);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn edit_mode_adds_a_blank_line_without_counting_as_an_edit() {
+        let mut app = App::start();
+        let height = app.wait(|_| true).await.layout.height();
+        app.send(Command::SetEditing(true));
+        app.wait(|display| display.layout.height() == height + 1).await;
+        app.restart_as("Other").await;
+        let display = app.wait(|display| display.layout_of == "Other").await;
+        assert_eq!(display.layout.height(), height + 1);
+        app.send(Command::SetEditing(false));
+        app.wait(|display| display.layout.height() == height).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_row_limit_reaches_the_session() {
+        let mut app = App::start();
+        app.wait(|_| true).await;
+        app.send(Command::SetMaxRows(4));
+        app.send(Command::Scroll(100));
+        app.wait(|display| display.first_row == display.layout.height() - 4).await;
+    }
+
     #[test]
     fn scrolling_stops_at_both_ends() {
         let mut session = Game::new().attach(None).unwrap();
+        session.layout = Arc::new(Layout::default());
         session.window.rows = 10;
         let end = session.layout.height() - 10;
         session.scroll(3);

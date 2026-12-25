@@ -11,6 +11,8 @@
 - [ ] **Damaged icons:** C# rejects a Layout with a damaged icon. We load it without the icon. Keep?
 - [ ] **Missing star icon:** we use `missingStarIcon` of Parallel Launcher layouts, C# ignores it. Keep?
 - [ ] **Font:** Courier New may not be redistributable under GPLv3. Bundle Liberation Mono instead?
-- [ ] **Delete on reset (ticket 11):** decomp Hacks should be supported (answered). Still open: C# wipes the file at every redraw there, as it cannot see a reset. Clear only on a detected reset instead?
+- [x] **Delete on reset (ticket 11):** not supported on decomp Hacks, whose timer is unknown
 - [x] **Release repository (ticket 16):** https://github.com/aglab2/stardisplay-rs for now
 - [x] **Picked file after a restart:** C# goes back to reading File A when the emulator restarts, while its menu still marks the picked one. A bug, fixed: we keep the picked file.
+- [ ] **Empty stars:** C# turns "empty stars" off when icons, or even only an extra star, are imported. We do the same. Is that a bug to fix?
+- [ ] **Recolor:** after recoloring, C# keeps the old color for the extra star of Layouts without their own. We recolor it too. Keep?

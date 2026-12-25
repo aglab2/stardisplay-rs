@@ -68,7 +68,8 @@ pub struct Scene {
     pub items: Vec<Item>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Options {
     pub show_last_star: bool,
     pub highlight_labels: bool,
@@ -213,6 +214,27 @@ pub struct Input<'a> {
     pub options: &'a Options,
     pub font: FontMetrics,
     pub width: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit {
+    pub side: Side,
+    pub row: usize,
+    pub star: Option<u8>,
+}
+
+pub fn hit(layout: &Layout, window: Window, width: f32, x: f32, y: f32) -> Option<Hit> {
+    if !(0.0..width).contains(&x) || y < 0.0 {
+        return None;
+    }
+    let scale = width / BASE_WIDTH * 7.0 / layout.stars_shown.max(1) as f32;
+    let line = (y / (BASE_ROW * scale)) as usize;
+    let right = x >= width / 2.0;
+    let column = ((x - if right { width / 2.0 } else { 0.0 }) / (BASE_STAR * scale)) as u8;
+    let row = window.first_row + line;
+    let side = if right { Side::Right } else { Side::Left };
+    let inside = line < window.rows && row < layout.height() && column <= layout.stars_shown;
+    inside.then_some(Hit { side, row, star: column.checked_sub(1) })
 }
 
 pub fn build(input: &Input) -> Scene {
@@ -570,6 +592,43 @@ mod tests {
         let mut save = SaveFile::empty(0x70);
         save.toggle(offset, bits);
         save
+    }
+
+    #[test]
+    fn every_drawn_star_is_hit_where_it_is_drawn() {
+        for (stars_shown, width, first_row) in [(7, 360.0, 0), (8, 500.0, 3), (5, 200.0, 1)] {
+            let layout = Layout { stars_shown, ..Layout::default() };
+            let window = Window { first_row, rows: 10 };
+            let options = Options { max_rows: 10, ..Options::default() };
+            let scene = build(&Input { layout: &layout, first_row, options: &options, width, ..input() });
+            let mut found = Vec::new();
+            for item in &scene.items {
+                if let Item::Sprite { sprite: Sprite::MissingStar, rect } = item {
+                    let hit = hit(&layout, window, width, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0).unwrap();
+                    found.push((hit.side == Side::Right, hit.row, hit.star.unwrap()));
+                }
+            }
+            let mut expected = Vec::new();
+            for side in [Side::Left, Side::Right] {
+                for (row, line) in layout.rows(side).enumerate().skip(first_row).take(10) {
+                    if let Row::Course(_) = line {
+                        expected.extend((0..stars_shown).map(|star| (side == Side::Right, row, star)));
+                    }
+                }
+            }
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
+    fn labels_and_empty_space_are_told_apart() {
+        let layout = Layout::default();
+        let at = |x, y| hit(&layout, WINDOW, 360.0, x, y);
+        assert_eq!(at(5.0, 30.0), Some(Hit { side: Side::Left, row: 1, star: None }));
+        assert_eq!(at(185.0, 30.0), Some(Hit { side: Side::Right, row: 1, star: None }));
+        assert_eq!(at(170.0, 30.0), None, "past the last star");
+        assert_eq!(at(5.0, 16.5 * 23.0), None, "the caption");
+        assert_eq!(at(-1.0, 5.0), None);
     }
 
     #[test]

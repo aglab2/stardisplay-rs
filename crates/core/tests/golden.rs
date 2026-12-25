@@ -70,6 +70,10 @@ fn derived_icons() {
         ("outline", icon_hash(&gold.outline())),
         ("empty alpha", hash(&hollow_alpha)),
         ("saturated", icon_hash(&gold.saturated())),
+        ("hue 0.00", icon_hash(&gold.with_hue(0.0))),
+        ("hue 0.30", icon_hash(&gold.with_hue(0.3))),
+        ("hue 0.55", icon_hash(&gold.with_hue(0.55))),
+        ("hue 0.95", icon_hash(&gold.with_hue(0.95))),
     ]);
     for expected in golden("icon") {
         assert_eq!(actual[expected[0]], expected[1], "{} icon", expected[0]);

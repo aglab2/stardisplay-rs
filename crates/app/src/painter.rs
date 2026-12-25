@@ -13,13 +13,19 @@ const FONT: &[u8] = include_bytes!("../assets/LiberationMono-Regular.ttf");
 const TEXT_PADDING: f32 = 1.0 / 6.0;
 const OUTLINE: f32 = 1.5;
 const OUTLINE_STEPS: u32 = 12;
+const DIMMED: u8 = 128;
 
-pub fn install_font(ctx: &Context) {
+pub fn install_fonts(ctx: &Context, display: Option<Vec<u8>>) {
     let mut fonts = FontDefinitions::empty();
-    fonts.font_data.insert("mono".to_owned(), Arc::new(FontData::from_static(FONT)));
-    for family in [FontFamily::Monospace, FontFamily::Proportional] {
-        fonts.families.insert(family, vec!["mono".to_owned()]);
+    let built_in = "built-in".to_owned();
+    fonts.font_data.insert(built_in.clone(), Arc::new(FontData::from_static(FONT)));
+    fonts.families.insert(FontFamily::Proportional, vec![built_in.clone()]);
+    let mut names = vec![built_in];
+    if let Some(data) = display {
+        fonts.font_data.insert("custom".to_owned(), Arc::new(FontData::from_owned(data)));
+        names.insert(0, "custom".to_owned());
     }
+    fonts.families.insert(FontFamily::Monospace, names);
     ctx.set_fonts(fonts);
 }
 
@@ -61,6 +67,7 @@ impl Stars {
 }
 
 pub struct Painter {
+    background: Option<TextureHandle>,
     stars: Stars,
     red_coin: TextureHandle,
     missing_red_coin: TextureHandle,
@@ -76,6 +83,7 @@ impl Painter {
         let red_coin = icon(include_bytes!("../assets/red.png"));
         let secret = icon(include_bytes!("../assets/secret.png"));
         Self {
+            background: None,
             stars: Stars::new(ctx, Arc::default()),
             red_coin: texture(ctx, "red coin", &red_coin),
             missing_red_coin: texture(ctx, "missing red coin", &red_coin.desaturated()),
@@ -84,6 +92,10 @@ impl Painter {
             panel_on: texture(ctx, "panel on", &icon(include_bytes!("../assets/flipswitch_on.png"))),
             panel_off: texture(ctx, "panel off", &icon(include_bytes!("../assets/flipswitch_off.png"))),
         }
+    }
+
+    pub fn set_background(&mut self, ctx: &Context, image: Option<&Icon>) {
+        self.background = image.map(|image| texture(ctx, "background", image));
     }
 
     pub fn use_layout(&mut self, ctx: &Context, layout: &Arc<Layout>) {
@@ -114,7 +126,13 @@ impl Painter {
         let whole = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         for item in &scene.items {
             match item {
-                Item::Background => {}
+                Item::Background => {
+                    if let Some(background) = &self.background {
+                        let rect = egui::Rect::from_min_size(origin, vec2(scene.width, scene.height));
+                        let part = cover(background.resolution_vec2(), rect.size());
+                        painter.image(background.id(), rect, part, Color32::from_gray(DIMMED));
+                    }
+                }
                 Item::Sprite { sprite, rect } => {
                     painter.image(self.sprite(*sprite).id(), place(rect), whole, Color32::WHITE);
                 }
@@ -134,6 +152,11 @@ impl Painter {
             }
         }
     }
+}
+
+fn cover(image: egui::Vec2, area: egui::Vec2) -> egui::Rect {
+    let scale = (area.x / image.x).max(area.y / image.y);
+    egui::Rect::from_center_size(pos2(0.5, 0.5), area / scale / image)
 }
 
 fn text(painter: &egui::Painter, text: &str, rect: egui::Rect, align: Align, size: f32, color: Color32) {
@@ -163,4 +186,19 @@ fn rgb(color: Color) -> Color32 {
         Color::DarkGoldenrod => (184, 134, 11),
     };
     Color32::from_rgb(r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_background_covers_without_distortion() {
+        let (image, area) = (vec2(1000.0, 500.0), vec2(300.0, 400.0));
+        let part = cover(image, area);
+        let shown = part.size() * image;
+        assert!((shown.x / shown.y - area.x / area.y).abs() < 1e-4);
+        assert!((part.height() - 1.0).abs() < 1e-6 && part.width() < 1.0);
+        assert!((part.center() - pos2(0.5, 0.5)).length() < 1e-6);
+    }
 }
