@@ -3047,6 +3047,7 @@ dependencies = [
  "stardisplay-core",
  "stardisplay-elevator",
  "thiserror 2.0.24",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

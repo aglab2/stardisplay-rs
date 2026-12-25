@@ -75,7 +75,7 @@ impl Window {
         settings_path: PathBuf,
     ) -> Self {
         painter::install_fonts(ctx, None);
-        ctx.set_visuals(egui::Visuals::dark());
+        ctx.set_theme(egui::Theme::Dark);
         let settings = Settings::load(&settings_path);
         files.send(Command::SetMaxRows(settings.display.max_rows));
         let mut window = Self {
@@ -561,11 +561,16 @@ fn elevator_command() -> String {
 fn explain_denial(ui: &mut Ui, rect: egui::Rect) {
     let area = egui::Rect::from_min_max(rect.lerp_inside(vec2(0.05, 0.69)), rect.max - vec2(10.0, 5.0));
     let text = |text: &str| RichText::new(text).font(FontId::monospace(11.0));
+    let why = if cfg!(windows) {
+        "Windows does not let Star Display read the emulator. Start both the same way: with or without administrator rights."
+    } else {
+        "Linux does not let Star Display read the emulator. Install its elevator once, in a terminal:"
+    };
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-        ui.colored_label(
-            Color32::from_rgb(255, 160, 122),
-            text("Linux does not let Star Display read the emulator. Install its elevator once, in a terminal:"),
-        );
+        ui.colored_label(Color32::from_rgb(255, 160, 122), text(why));
+        if cfg!(windows) {
+            return;
+        }
         let command = elevator_command();
         ui.label(text(&command));
         if ui.button(text("Copy")).clicked() {

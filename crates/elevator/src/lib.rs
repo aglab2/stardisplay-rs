@@ -123,6 +123,12 @@ mod tests {
     }
 
     #[test]
+    fn emulators_are_preferred_in_the_order_of_the_original() {
+        use Emulator::*;
+        assert!([Project64, Mupen64, RetroArch, Rmg, Ares].is_sorted());
+    }
+
+    #[test]
     fn refuses_other_programs() {
         let error = open_emulator_memory(std::process::id()).unwrap_err();
         assert_eq!(error.to_string(), "not a known emulator");

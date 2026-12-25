@@ -14,7 +14,7 @@
 
 Note: the C# version silently does nothing unless the emulator is Project64 and Luna's save folder exists. On Linux that folder is inside the Wine prefix.
 
-Note: a file exported into slot B of a RetroArch save was loaded by the game with the right stars, the other slots stayed empty. Luna's folder was not tried, there is no Luna here. It is only used if the running emulator is Project64, and under Wine it is looked for in `$WINEPREFIX` or `~/.wine`.
+Note: a file exported into slot B of a RetroArch save was loaded by the game with the right stars, the other slots stayed empty. Luna's folder was tried with the Windows build in Wine, and Luna loaded the stars. The folder is only used if the running emulator is Project64, and under Wine it is looked for in `$WINEPREFIX` or `~/.wine`.
 
 - RetroArch's `.srm` starts with the EEPROM, so exporting into one works too.
 - The dialog of the desktop asks whether to replace an existing file, although only one slot changes. C# turns that question off, the portal cannot.

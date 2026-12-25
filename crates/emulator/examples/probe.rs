@@ -1,4 +1,3 @@
-#[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use stardisplay_core::memory::N64Memory;
     use stardisplay_core::snapshot::{Collectables, Snapshot};
@@ -44,6 +43,3 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
-
-#[cfg(not(target_os = "linux"))]
-fn main() {}

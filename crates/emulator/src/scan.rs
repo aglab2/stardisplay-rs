@@ -1,5 +1,25 @@
 const PAGE: usize = 0x1000;
+pub const MIN_REGION: u64 = 0x40_0000;
 const STARTS: [usize; 3] = [0, 0x10, 0x40];
+
+#[derive(Debug, Clone, Copy)]
+pub struct Region {
+    pub start: u64,
+    pub end: u64,
+    pub owner: u64,
+}
+
+pub fn join(regions: impl IntoIterator<Item = Region>, smallest: u64) -> Vec<(u64, u64)> {
+    let mut joined: Vec<Region> = Vec::new();
+    for region in regions {
+        match joined.last_mut() {
+            Some(last) if last.end == region.start && last.owner == region.owner => last.end = region.end,
+            _ => joined.push(region),
+        }
+    }
+    let large = joined.into_iter().filter(|region| region.end - region.start >= smallest);
+    large.map(|region| (region.start, region.end)).collect()
+}
 
 fn word(data: &[u8], at: usize) -> Option<u32> {
     data.get(at..)?.first_chunk().map(|bytes| u32::from_le_bytes(*bytes))
