@@ -14,5 +14,6 @@
 - [x] **Delete on reset (ticket 11):** not supported on decomp Hacks, whose timer is unknown
 - [x] **Release repository (ticket 16):** https://github.com/aglab2/stardisplay-rs for now
 - [x] **Picked file after a restart:** C# goes back to reading File A when the emulator restarts, while its menu still marks the picked one. A bug, fixed: we keep the picked file.
+- [ ] **Warp window:** "The End" warps to level 1 in C#, ours to the real level (0x19). Keep?
 - [ ] **Empty stars:** C# turns "empty stars" off when icons, or even only an extra star, are imported. We do the same. Is that a bug to fix?
 - [ ] **Recolor:** after recoloring, C# keeps the old color for the extra star of Layouts without their own. We recolor it too. Keep?

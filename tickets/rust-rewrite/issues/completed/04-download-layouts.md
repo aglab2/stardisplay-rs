@@ -14,7 +14,7 @@
 
 Note: compare `DownloadManager`. Names contain spaces and other characters that need escaping.
 
-Note: `layouts.rs` finds, downloads and keeps Layouts. Five real ones with awkward names were byte for byte those in `fixtures/layouts`. Replacing the default while playing was only tested with a fake game.
+Note: `layouts.rs` finds, downloads and keeps Layouts. Five real ones with awkward names were byte for byte those in `fixtures/layouts`. Tried on ASA: its Layout was downloaded and replaced the default while playing.
 
 - Folders in `~/.local/share/stardisplay`: `layouts` for the user's own, `downloaded-layouts` for downloads. Nothing writes to `layouts` yet, ticket 05 will.
 - Plain files are fetched from raw.githubusercontent.com, not through the GitHub API as in C#, which allows only 60 requests per hour.

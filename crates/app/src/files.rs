@@ -1,16 +1,18 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
 
 use rfd::AsyncFileDialog;
 use stardisplay_core::icon::Icon;
 use stardisplay_core::layout::{Icons, Layout};
 use stardisplay_core::rom::Rom;
+use stardisplay_core::save::SaveFile;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
 
 use crate::layouts::Layouts;
-use crate::session::{Command, Notices};
+use crate::session::{Command, Display, Notices};
 
 const LAYOUTS: (&str, &[&str]) = ("Layouts", &["jsml", "json", "txt"]);
 const ROMS: (&str, &[&str]) = ("ROM files", &["z64", "n64", "v64"]);
@@ -35,6 +37,27 @@ fn read_icon(path: PathBuf) -> Result<Icon, String> {
 
 fn read_rom(path: PathBuf) -> Result<Rom, String> {
     fs::read(&path).map(Rom::new).map_err(|error| format!("{} cannot be read: {error}", path.display()))
+}
+
+// The emulator may have the file open, so it is changed in place
+fn write_eeprom(path: &Path, save: &SaveFile, slot: u8) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    let mut eeprom = Vec::new();
+    file.read_to_end(&mut eeprom)?;
+    file.rewind()?;
+    file.write_all(&save.export(slot, eeprom))
+}
+
+fn luna_folders() -> Vec<PathBuf> {
+    let roaming = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from).into_iter().collect()
+    } else {
+        let home = std::env::home_dir().map(|home| home.join(".wine"));
+        let prefix = std::env::var_os("WINEPREFIX").map(PathBuf::from).or(home);
+        let users = prefix.and_then(|prefix| fs::read_dir(prefix.join("drive_c/users")).ok());
+        users.into_iter().flatten().flatten().map(|user| user.path().join("AppData/Roaming")).collect::<Vec<_>>()
+    };
+    roaming.into_iter().map(|folder| folder.join("Luna-Project64/Save")).filter(|folder| folder.is_dir()).collect()
 }
 
 impl Files {
@@ -120,6 +143,39 @@ impl Files {
         });
     }
 
+    pub fn export_save(&self, display: &Display) {
+        let (save, slot) = (display.save.clone(), display.target.slot);
+        let name = format!("{}.eep", display.rom_name);
+        let folders = if display.project64 { luna_folders() } else { Vec::new() };
+        let letter = (b'A' + slot) as char;
+        let known = folders.iter().map(|folder| folder.join(&name)).find(|path| path.is_file());
+        let mut dialog = AsyncFileDialog::new()
+            .set_title(format!("Save file {letter} into .eep"))
+            .add_filter("EEPROM save", &["eep"])
+            .add_filter("All files", &["*"])
+            .set_file_name(name);
+        if let Some(folder) = folders.first() {
+            dialog = dialog.set_directory(folder);
+        }
+        let notices = self.notices.clone();
+        self.runtime.spawn(async move {
+            let path = match known {
+                Some(path) => path,
+                None => match dialog.save_file().await {
+                    Some(file) => file.path().to_owned(),
+                    None => return,
+                },
+            };
+            let written = spawn_blocking(move || match write_eeprom(&path, &save, slot) {
+                Ok(()) => format!("File {letter} saved to {}", path.display()),
+                Err(error) => format!("Can't save .eep: {error}"),
+            });
+            if let Ok(message) = written.await {
+                notices.send_replace(message);
+            }
+        });
+    }
+
     pub fn browse(&self, name: &'static str, extensions: &'static [&'static str]) -> oneshot::Receiver<PathBuf> {
         let (sender, receiver) = oneshot::channel();
         self.runtime.spawn(async move {
@@ -128,5 +184,23 @@ impl Files {
             }
         });
         receiver
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_are_exported_into_new_and_existing_files() {
+        let path = std::env::temp_dir().join(format!("stardisplay-eeprom-test-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let save = SaveFile::new(vec![1; 0x70]);
+        write_eeprom(&path, &save, 0).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), save.export(0, Vec::new()));
+        fs::write(&path, [9; 0x800]).unwrap();
+        write_eeprom(&path, &save, 3).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), save.export(3, vec![9; 0x800]));
+        fs::remove_file(path).unwrap();
     }
 }

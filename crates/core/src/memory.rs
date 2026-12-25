@@ -4,9 +4,23 @@ pub struct ReadError {
     pub addr: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("emulator memory at {addr:#x} cannot be changed")]
+pub struct WriteError {
+    pub addr: u32,
+}
+
 pub trait N64Memory {
     fn read_ram(&self, addr: u32, out: &mut [u32]) -> Result<(), ReadError>;
     fn read_rom(&self, addr: u32, out: &mut [u32]) -> Result<(), ReadError>;
+
+    fn write_ram(&self, addr: u32, _: &[u32]) -> Result<(), WriteError> {
+        Err(WriteError { addr })
+    }
+
+    fn can_write(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) fn ram_u32(mem: &impl N64Memory, addr: u32) -> Result<u32, ReadError> {

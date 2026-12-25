@@ -108,11 +108,42 @@ namespace StarDisplay
                 ld.RecountStars();
                 ld.Trim();
                 string rows = Rows(ld.courseDescription) + "--\n" + Rows(ld.secretDescription);
+                Save(Path.GetFileName(file), ld);
                 res = ld.starsShown + "\t" + ld.starAmount + "\t" + (ld.useEmptyStars ? 1 : 0) + "\t"
                     + ld.goldStar.Width + "x" + ld.goldStar.Height + "\t" + Hash(Encoding.UTF8.GetBytes(rows)).Substring(0, 16);
             }
             catch (Exception e) { res = "error"; Console.Error.WriteLine(file + ": " + e.GetType().Name + " " + e.Message.Split('\n')[0]); }
             Console.WriteLine("layout\t" + Path.GetFileName(file) + "\t" + res);
+        }
+
+        static string Edited(LayoutDescriptionEx ld, Action<SaveWriter> edit)
+        {
+            var w = new SaveWriter { Stars = Enumerable.Range(0, 0x70).Select(i => (byte)(i * 37)).ToArray() };
+            try { edit(w); } catch (Exception) { return "x"; }
+            return Hash(w.File()).Substring(0, 16) + ":" + (w.Word(0x33B218) & 0xFFFF);
+        }
+
+        static void Save(string name, LayoutDescriptionEx ld)
+        {
+            var rows = ld.courseDescription.Concat(ld.secretDescription).OfType<StarsLineDescription>().ToList();
+            string complete = Edited(ld, w => w.CompleteFile(ld));
+            // As a click on every label does in MainWindow.EditFile
+            string toggled = Edited(ld, w =>
+            {
+                foreach (var sld in rows)
+                    for (int i = 0; i < ld.starsShown; i++)
+                        if ((sld.starMask & (byte)(1 << i)) != 0) w.WriteToFile(sld.offset, i, ld);
+            });
+            var eeprom = new SaveWriter { Stars = Enumerable.Range(0, 0x70).Select(i => (byte)(i * 37 + int.Parse(ld.starAmount))).ToArray() };
+            Console.WriteLine("save\t" + name + "\t" + complete + "\t" + toggled + "\t" + Hash(eeprom.GetEEPROMFileData()).Substring(0, 16));
+        }
+
+        static void Warp()
+        {
+            var w = new SaveWriter();
+            w.WriteWarp(0x0A, 0x18, 0x02);
+            var changes = Enumerable.Range(0, w.Process.Ram.Length / 4).Select(i => i * 4).Where(a => w.Word(a) != 0x11111111);
+            Console.WriteLine("warp\t" + string.Join(",", changes.Select(a => a.ToString("x") + "=" + w.Word(a).ToString("x8"))));
         }
 
         // The loops of ColorPicker, which is a form and cannot be compiled here
@@ -146,6 +177,8 @@ namespace StarDisplay
         {
             var ld = LayoutDescriptionEx.GenerateDefault();
             Console.WriteLine("default\t" + ld.starAmount + "\t" + Hash(Encoding.UTF8.GetBytes(Rows(ld.courseDescription) + "--\n" + Rows(ld.secretDescription))).Substring(0, 16));
+            Save("default", ld);
+            Warp();
             ld.goldStar = new Bitmap(testIcon);
             ld.GenerateDarkStar(); ld.GenerateInvertedStar(); ld.GenerateOutline();
             Console.WriteLine("icon\tsource\t" + Hash(Rgba(ld.goldStar)));

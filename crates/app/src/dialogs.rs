@@ -2,11 +2,39 @@ use eframe::egui::{
     CentralPanel, ColorImage, ComboBox, Context, DragValue, Grid, Image, Slider, TextEdit, TextureHandle,
     TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, vec2,
 };
+use stardisplay_core::edit::{SaveEdit, Warp};
 use stardisplay_core::icon::Icon;
 use stardisplay_core::layout::{Course, Icons, Layout, Line, Side, StarData};
 
 use crate::files::Files;
+use crate::session::{Command, Display, Target};
 
+#[rustfmt::skip]
+const FLAGS: [[&str; 8]; 3] = [
+    [
+        "Cap stolen by snowman", "Cap stolen by Klepto", "Cap stolen by Ukiki", "Cap stolen by Mr Blizzard",
+        "3rd floor (50 star) door", "Unused", "Unused", "Unused",
+    ],
+    [
+        "Unknown [BitFS]", "Water level outside", "Princess secret slide door", "Whomp's Fortress door",
+        "Cool, Cool Mountain door", "Jolly Roger Bay door", "Bowser in the dark world door",
+        "Bowser in the fire sea door",
+    ],
+    [
+        "Valid game (Game is empty otherwise)", "Wing cap switch", "Metal cap switch", "Vanish cap switch",
+        "Bowser in the dark world key", "Bowser in the fire sea key", "Basement door open", "2nd floor door open",
+    ],
+];
+#[rustfmt::skip]
+const DESTINATIONS: [(&str, u8); 31] = [
+    ("Course 1", 0x09), ("Course 2", 0x18), ("Course 3", 0x0c), ("Course 4", 0x05), ("Course 5", 0x04),
+    ("Course 6", 0x07), ("Course 7", 0x16), ("Course 8", 0x08), ("Course 9", 0x17), ("Course 10", 0x0a),
+    ("Course 11", 0x0b), ("Course 12", 0x24), ("Course 13", 0x0d), ("Course 14", 0x0e), ("Course 15", 0x0f),
+    ("Bowser 1", 0x11), ("Fight 1", 0x1e), ("Bowser 2", 0x13), ("Fight 2", 0x21), ("Bowser 3", 0x15),
+    ("Fight 3", 0x22), ("Peach Slide", 0x1b), ("Metal Cap", 0x1c), ("Wing Cap", 0x1d), ("Vanish Cap", 0x12),
+    ("Rainbow", 0x1f), ("Aquarium", 0x14), ("\"The End\"", 0x19), ("Castle Grounds", 0x10), ("Inside Castle", 0x06),
+    ("Castle Courtyard", 0x1a),
+];
 const FIRST_OFFSET: u32 = 8;
 #[rustfmt::skip]
 const OFFSETS: [&str; 29] = [
@@ -141,6 +169,68 @@ fn bits(ui: &mut Ui, byte: &mut u8, name: impl Fn(u8) -> String) {
     });
 }
 
+pub struct FlagsEditor {
+    target: Target,
+    before: [u8; 3],
+    flags: [u8; 3],
+}
+
+impl FlagsEditor {
+    pub fn new(display: &Display) -> Self {
+        let flags = display.save.flags();
+        Self { target: display.target, before: flags, flags }
+    }
+
+    pub fn show(&mut self, ctx: &Context, files: &Files) -> bool {
+        let mut done = false;
+        let closed = child_window(ctx, "flags", "Flags", vec2(700.0, 300.0), |ui| {
+            ui.columns(3, |columns| {
+                for ((ui, names), byte) in columns.iter_mut().zip(FLAGS).zip(&mut self.flags) {
+                    for (bit, name) in names.into_iter().enumerate() {
+                        let mut set = *byte & 1 << bit != 0;
+                        if ui.checkbox(&mut set, name).changed() {
+                            *byte ^= 1 << bit;
+                        }
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            if ui.button("Save").clicked() {
+                let changed = [0, 1, 2].map(|at| self.before[at] ^ self.flags[at]);
+                files.send(Command::EditSave { target: self.target, edit: SaveEdit::ToggleFlags(changed) });
+                done = true;
+            }
+        });
+        done || closed
+    }
+}
+
+pub struct WarpWindow {
+    pub warp: Warp,
+}
+
+impl WarpWindow {
+    pub fn show(&mut self, ctx: &Context) -> Option<bool> {
+        let mut go = false;
+        let closed = child_window(ctx, "warp", "Warp To", vec2(260.0, 130.0), |ui| {
+            let known = DESTINATIONS.iter().find(|(_, level)| *level == self.warp.level);
+            ComboBox::from_id_salt("level").selected_text(known.map_or("", |(name, _)| name)).show_ui(ui, |ui| {
+                for (name, level) in DESTINATIONS {
+                    ui.selectable_value(&mut self.warp.level, level, name);
+                }
+            });
+            for (name, value) in [("Warp ID", &mut self.warp.node), ("Area ID", &mut self.warp.area)] {
+                ui.horizontal(|ui| {
+                    ui.add(DragValue::new(value));
+                    ui.label(name);
+                });
+            }
+            go = ui.add_enabled(known.is_some(), eframe::egui::Button::new("OK")).clicked();
+        });
+        if go { Some(true) } else { closed.then_some(false) }
+    }
+}
+
 pub struct Recolor {
     icons: Icons,
     hue: f64,
@@ -194,4 +284,21 @@ pub fn ask<const N: usize>(ctx: &Context, title: &str, question: &str, answers: 
         });
     });
     answer.or(closed.then_some(N))
+}
+
+#[cfg(test)]
+mod tests {
+    use stardisplay_core::levels;
+
+    use super::*;
+
+    #[test]
+    fn every_level_can_be_reached() {
+        for level in levels::LEVELS {
+            assert_eq!(DESTINATIONS.iter().filter(|(_, id)| *id == level.id).count(), 1, "{}", level.name);
+        }
+        for (index, (_, level)) in DESTINATIONS.iter().take(15).enumerate() {
+            assert_eq!(levels::by_id(*level).unwrap().save_offset, 12 + index as u32);
+        }
+    }
 }

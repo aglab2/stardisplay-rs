@@ -18,6 +18,7 @@ pub fn attach(layouts: &Layouts, notices: &Notices, states: &watch::Sender<State
         return None;
     };
     intro.emulator = true;
+    let project64 = process.is_project64();
     let console = match Console::open(process) {
         Ok(console) => console,
         Err(error) => {
@@ -40,7 +41,7 @@ pub fn attach(layouts: &Layouts, notices: &Notices, states: &watch::Sender<State
     });
     intro.ready = true;
     publish(states, intro.into());
-    Some(Session::new(console, location, rom, checksum, layout))
+    Some(Session::new(console, location, rom, checksum, layout).in_project64(project64))
 }
 
 fn read_rom(memory: &impl N64Memory) -> Option<Vec<u32>> {

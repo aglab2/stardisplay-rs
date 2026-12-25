@@ -1,12 +1,16 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+use stardisplay_core::edit::{SaveEdit, Warp};
 use stardisplay_core::icon::Icon;
-use stardisplay_core::layout::{Layout, Row, Side};
-use stardisplay_core::locate::{SCAN_WORDS, locate};
+use stardisplay_core::layout::{Layout, Row, Side, StarData};
+use stardisplay_core::locate::{SCAN_WORDS, SaveLocation, locate};
+use stardisplay_core::memory::{N64Memory, ReadError, WriteError};
 use stardisplay_core::rom::Rom;
+use stardisplay_core::save::SaveFile;
 
 fn golden(kind: &str) -> Vec<Vec<&'static str>> {
     let lines = include_str!("golden.tsv").lines().map(|line| line.split('\t').collect::<Vec<_>>());
@@ -57,6 +61,72 @@ fn fixtures(dir: &str) -> Option<PathBuf> {
 fn default_layout() {
     let layout = Layout::default();
     assert_eq!(golden("default"), [[layout.star_total().to_string(), rows_hash(&layout)]]);
+}
+
+struct Ram(RefCell<Vec<u32>>);
+
+impl N64Memory for Ram {
+    fn read_ram(&self, addr: u32, out: &mut [u32]) -> Result<(), ReadError> {
+        let at = addr as usize / 4;
+        out.copy_from_slice(&self.0.borrow()[at..at + out.len()]);
+        Ok(())
+    }
+
+    fn read_rom(&self, addr: u32, _: &mut [u32]) -> Result<(), ReadError> {
+        Err(ReadError { addr })
+    }
+
+    fn write_ram(&self, addr: u32, words: &[u32]) -> Result<(), WriteError> {
+        let at = addr as usize / 4;
+        self.0.borrow_mut()[at..at + words.len()].copy_from_slice(words);
+        Ok(())
+    }
+}
+
+const SAVES: u32 = 0x20_7700;
+
+fn vanilla() -> SaveLocation {
+    SaveLocation { buffer: SAVES, buffer_size: 0x200, copy_size: 0x38, code_addr: 0, code: Vec::new() }
+}
+
+fn test_save(seed: u32) -> SaveFile {
+    SaveFile::new((0..0x70).map(|i| (i * 37 + seed) as u8).collect())
+}
+
+fn edited(edits: &[SaveEdit], layout: &Layout) -> String {
+    let ram = Ram(RefCell::new(vec![0x1111_1111; 0x10_0000]));
+    let words: Vec<u32> = test_save(0).bytes().as_chunks().0.iter().map(|word| u32::from_be_bytes(*word)).collect();
+    ram.write_ram(SAVES, &words).unwrap();
+    for &edit in edits {
+        vanilla().edit(&ram, 0, edit, layout).unwrap();
+    }
+    let mut file = vec![0; 0x70 / 4];
+    ram.read_ram(SAVES, &mut file).unwrap();
+    let file: Vec<u8> = file.iter().flat_map(|word| word.to_be_bytes()).collect();
+    format!("{}:{}", &hash(&file)[..16], ram.0.borrow()[0x33_b218 / 4] as u16)
+}
+
+fn save_edits(layout: &Layout) -> [String; 3] {
+    let shown = |stars: StarData| StarData { mask: stars.mask & layout.shown_mask(), ..stars };
+    let labels: Vec<SaveEdit> = layout.star_data().map(|stars| SaveEdit::ToggleStars(shown(stars))).collect();
+    let eeprom = hash(&test_save(layout.star_total()).to_eeprom())[..16].to_owned();
+    [edited(&[SaveEdit::Complete], layout), edited(&labels, layout), eeprom]
+}
+
+#[test]
+fn edits_to_the_default_layout() {
+    let expected = golden("save").into_iter().find(|fields| fields[0] == "default").unwrap();
+    assert_eq!(expected[1..], save_edits(&Layout::default()));
+}
+
+#[test]
+fn warps() {
+    let ram = Ram(RefCell::new(vec![0x1111_1111; 0x10_0000]));
+    vanilla().warp(&ram, Warp { level: 0x18, area: 2, node: 10 }).unwrap();
+    let ram = ram.0.borrow();
+    let changed = ram.iter().enumerate().filter(|(_, word)| **word != 0x1111_1111);
+    let changed: Vec<String> = changed.map(|(at, word)| format!("{:x}={word:08x}", at * 4)).collect();
+    assert_eq!(golden("warp"), [[changed.join(",")]]);
 }
 
 #[test]
@@ -149,6 +219,8 @@ fn roms_are_understood() {
 #[test]
 fn published_layouts_load() {
     let Some(dir) = fixtures("layouts") else { return };
+    let saves = golden("save");
+    let saves: HashMap<_, _> = saves.iter().map(|fields| (fields[0], &fields[1..])).collect();
     let mut failures = Vec::new();
     for expected in golden("layout") {
         let name = expected[0];
@@ -173,6 +245,12 @@ fn published_layouts_load() {
         ];
         if expected[1..] != actual {
             failures.push(format!("{name}: expected {:?}, got {actual:?}", &expected[1..]));
+        }
+        let edits = save_edits(&layout);
+        // C# writes nothing when a row lies outside of the file
+        let same = saves[name].iter().zip(&edits).all(|(expected, actual)| *expected == "x" || expected == actual);
+        if !same {
+            failures.push(format!("{name}: expected {:?}, got {edits:?}", saves[name]));
         }
         let written = Layout::parse(&layout.to_jsml()).unwrap();
         if rows_hash(&written) != rows_hash(&layout) || written.icons != layout.icons {

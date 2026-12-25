@@ -2,6 +2,8 @@ use crate::layout::{Layout, StarData};
 
 const VANILLA_COPY: usize = 0x38;
 const FLAGS: usize = 0x08;
+const MENU_DATA: usize = 0x40;
+const EEPROM_4K: usize = 0x200;
 const COURSE_STARS: usize = 0x0c;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +40,16 @@ impl SaveFile {
         }
     }
 
+    pub fn flags(&self) -> [u8; 3] {
+        [1, 2, 3].map(|at| self.byte(FLAGS as u32 + at))
+    }
+
+    pub(crate) fn toggle_flags(&mut self, bits: [u8; 3]) {
+        for (at, bits) in (FLAGS as u32 + 1..).zip(bits) {
+            self.toggle(at, bits);
+        }
+    }
+
     fn set(&mut self, offset: usize, bits: u8) {
         if let Some(byte) = self.0.get_mut(offset) {
             *byte |= bits;
@@ -66,6 +78,14 @@ impl SaveFile {
             copy[checksum_at..].copy_from_slice(&sum.to_be_bytes());
         }
         copy.repeat(2)
+    }
+
+    pub fn export(&self, slot: u8, mut eeprom: Vec<u8>) -> Vec<u8> {
+        let file = self.to_eeprom();
+        let len = (4 * file.len() + MENU_DATA).max(EEPROM_4K);
+        eeprom.resize(eeprom.len().max(len), 0);
+        eeprom[slot as usize * file.len()..][..file.len()].copy_from_slice(&file);
+        eeprom
     }
 
     /// Every byte is ORed, coin scores and checksums included. That garbles them, but it is what
@@ -129,6 +149,19 @@ mod tests {
         assert_eq!(&first[0x34..0x36], b"DA");
         let sum: u16 = first[..0x36].iter().map(|&b| b as u16).sum();
         assert_eq!(first[0x36..], sum.to_be_bytes());
+    }
+
+    #[test]
+    fn exporting_changes_one_slot() {
+        let save = SaveFile::new(vec![3; 0x70]);
+        let short = save.export(1, vec![7; 0x100]);
+        assert_eq!(short.len(), 0x200);
+        assert!(short[..0x70].iter().chain(&short[0xe0..0x100]).all(|&byte| byte == 7));
+        assert_eq!(short[0x70..0xe0], save.to_eeprom());
+        assert!(short[0x100..].iter().all(|&byte| byte == 0));
+        let long = save.export(3, vec![7; 0x800]);
+        assert_eq!((long.len(), &long[0x150..0x1c0]), (0x800, &save.to_eeprom()[..]));
+        assert_eq!(SaveFile::empty(0x200).export(0, Vec::new()).len(), 0x840);
     }
 
     #[test]

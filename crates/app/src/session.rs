@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use stardisplay_core::edit::{SaveEdit, Warp};
 use stardisplay_core::icon::Icon;
 use stardisplay_core::layout::{Icons, Layout};
 use stardisplay_core::locate::SaveLocation;
@@ -17,6 +18,9 @@ use crate::layouts::{self, Layouts};
 
 const TICK: Duration = Duration::from_millis(30);
 const SEARCH_PAUSE: Duration = Duration::from_secs(1);
+const RESET_TIMER: std::ops::RangeInclusive<i32> = 60..=200;
+
+const GAME_CLOSED: &str = "The game was closed in the meantime. Nothing was changed.";
 
 pub type Notices = watch::Sender<String>;
 pub type Edit = Box<dyn FnOnce(&mut Layout) -> Result<(), String> + Send>;
@@ -35,6 +39,15 @@ pub enum Command {
     SaveLayout,
     SaveLayoutAs(PathBuf),
     LeaveLayout { save: bool },
+    EditSave { target: Target, edit: SaveEdit },
+    Warp { target: Target, warp: Warp },
+    SetDeleteOnReset(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    pub session: u64,
+    pub slot: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,14 +60,18 @@ pub enum State {
 pub struct Display {
     pub layout: Arc<Layout>,
     pub layout_of: String,
+    pub rom_name: String,
     pub other_hack_waits: bool,
     pub save: SaveFile,
-    pub slot: u8,
+    pub target: Target,
     pub collectables: Collectables,
     pub level: Option<u8>,
     pub last_star: LastStar,
     pub first_row: usize,
     pub decomp: bool,
+    pub project64: bool,
+    pub can_write: bool,
+    pub delete_on_reset: bool,
 }
 
 impl From<Intro> for State {
@@ -90,6 +107,7 @@ pub struct Desk {
     slot: u8,
     max_rows: usize,
     editing: bool,
+    delete_on_reset: bool,
     document: Option<Document>,
 }
 
@@ -102,7 +120,7 @@ fn trimmed(layout: &Layout) -> Layout {
 impl Desk {
     pub fn new(layouts: Layouts, notices: Notices) -> Self {
         let max_rows = Options::default().max_rows;
-        Self { layouts, notices, slot: 0, max_rows, editing: false, document: None }
+        Self { layouts, notices, slot: 0, max_rows, editing: false, delete_on_reset: false, document: None }
     }
 
     fn arrange(&self, mut layout: Layout) -> Arc<Layout> {
@@ -185,6 +203,16 @@ impl Desk {
             Command::OpenLayout(path) => self.set_layout(layouts::read(&path)?, Change::Chosen),
             Command::SaveLayout => self.save(None)?,
             Command::SaveLayoutAs(path) => self.save(Some(path))?,
+            Command::EditSave { target, edit } => {
+                let session = session.filter(|session| session.number == target.session).ok_or(GAME_CLOSED)?;
+                let edited = session.location.edit(&session.memory, target.slot, edit, &session.layout);
+                edited.map_err(|error| error.to_string())?;
+            }
+            Command::Warp { target, warp } => {
+                let session = session.filter(|session| session.number == target.session).ok_or(GAME_CLOSED)?;
+                session.location.warp(&session.memory, warp).map_err(|error| error.to_string())?;
+            }
+            Command::SetDeleteOnReset(delete) => self.delete_on_reset = delete,
             Command::LeaveLayout { save: true } => self.save(None)?,
             Command::LeaveLayout { save: false } => {
                 if let Some(document) = &mut self.document {
@@ -227,6 +255,8 @@ impl Desk {
 }
 
 pub struct Session<M> {
+    number: u64,
+    project64: bool,
     memory: M,
     location: SaveLocation,
     rom: Rom,
@@ -242,6 +272,8 @@ pub struct Session<M> {
 impl<M> Session<M> {
     pub fn new(memory: M, location: SaveLocation, rom: Rom, rom_checksum: u16, layout: Option<Layout>) -> Self {
         Self {
+            number: 0,
+            project64: false,
             memory,
             location,
             rom_name: rom.name(),
@@ -253,6 +285,10 @@ impl<M> Session<M> {
             last_star: LastStar::default(),
             totals: None,
         }
+    }
+
+    pub fn in_project64(self, project64: bool) -> Self {
+        Self { project64, ..self }
     }
 
     fn scroll(&mut self, rows: i32) {
@@ -280,25 +316,42 @@ impl<M: N64Memory> Session<M> {
         Ok(Icon::from_rgba16(&texture))
     }
 
-    fn tick(&mut self, desk: &Desk) -> Result<Option<Display>, SnapshotError> {
+    fn delete_after_reset(&self, desk: &mut Desk, play: Option<Play>) {
+        let starting = play.is_some_and(|play| RESET_TIMER.contains(&play.timer));
+        if !desk.delete_on_reset || !starting || self.location.is_decomp() {
+            return;
+        }
+        if let Err(error) = self.location.clear(&self.memory, desk.slot) {
+            desk.delete_on_reset = false;
+            desk.notices
+                .send_replace(format!("The file cannot be deleted, so \"Delete file on reset\" is now off: {error}"));
+        }
+    }
+
+    fn tick(&mut self, desk: &mut Desk) -> Result<Option<Display>, SnapshotError> {
         let snapshot = Snapshot::capture(&self.memory, &self.location, Some(&self.rom), desk.slot)?;
         let Some(snapshot) = snapshot else { return Ok(None) };
         if snapshot.rom_checksum != self.rom_checksum {
             return Err(SnapshotError::HackChanged);
         }
+        self.delete_after_reset(desk, snapshot.play);
         self.last_star.update(&self.layout, self.window, &snapshot.save);
         let layout_of = desk.document.as_ref().map(|document| document.rom_name.clone()).unwrap_or_default();
         Ok(Some(Display {
             layout: self.layout.clone(),
             other_hack_waits: layout_of != self.rom_name,
             layout_of,
+            rom_name: self.rom_name.clone(),
             save: snapshot.save,
-            slot: desk.slot,
+            target: Target { session: self.number, slot: desk.slot },
             collectables: snapshot.play.map(|play| self.collectables(&play)).unwrap_or_default(),
             level: snapshot.play.map(|play| play.level),
             last_star: self.last_star.clone(),
             first_row: self.window.first_row,
             decomp: self.location.is_decomp(),
+            project64: self.project64,
+            can_write: self.memory.can_write(),
+            delete_on_reset: desk.delete_on_reset,
         }))
     }
 }
@@ -315,11 +368,12 @@ pub async fn run<M, A, D, F>(
     M: N64Memory + Send + 'static,
     A: Fn(&watch::Sender<State>) -> Option<Session<M>> + Clone + Send + 'static,
 {
-    loop {
+    for number in 1.. {
         let mut session = tokio::select! {
             session = search(&attach, &states) => session,
             () = wait_for_close::<M>(&mut commands, &mut desk) => return,
         };
+        session.number = number;
         desk.open_for(&session);
         desk.show(&mut session, 0);
         let download = session.found_layout.is_none().then(|| download(session.rom_name.clone()));
@@ -335,7 +389,7 @@ pub async fn run<M, A, D, F>(
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = ticks.tick() => match session.tick(&desk) {
+                _ = ticks.tick() => match session.tick(&mut desk) {
                     Ok(Some(display)) => publish(&states, State::Display(display)),
                     Ok(None) => {}
                     Err(_) => break,
@@ -383,8 +437,8 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use stardisplay_core::layout::{Line, Side};
-    use stardisplay_core::memory::ReadError;
+    use stardisplay_core::layout::{Line, Side, StarData};
+    use stardisplay_core::memory::{ReadError, WriteError};
     use tokio::time::timeout;
 
     use super::*;
@@ -393,6 +447,7 @@ mod tests {
     const SAVES: u32 = 0x20_7700;
     const CODE: u32 = 0x1000;
     const CHECKSUM: u32 = 0x10;
+    const READ_ONLY: u32 = 0xffff_fff0;
     const FIRST_COURSE: u32 = 12;
 
     #[derive(Clone)]
@@ -406,7 +461,15 @@ mod tests {
         }
 
         fn start(&self) {
-            *self.0.lock().unwrap() = Some(HashMap::from([(TIMER, 1000), (CODE, 0xc0de)]));
+            self.start_as("");
+        }
+
+        fn start_as(&self, name: &str) {
+            let mut memory = HashMap::from([(TIMER, 1000), (CODE, 0xc0de)]);
+            let name = format!("{name:<20}");
+            let words = name.as_bytes().as_chunks().0.iter().map(|word| u32::from_be_bytes(*word));
+            memory.extend((0x20..).step_by(4).zip(words));
+            *self.0.lock().unwrap() = Some(memory);
         }
 
         fn exit(&self) {
@@ -415,12 +478,6 @@ mod tests {
 
         fn set(&self, addr: u32, value: u32) {
             self.0.lock().unwrap().as_mut().unwrap().insert(addr, value);
-        }
-
-        fn rename(&self, name: &str) {
-            for (index, bytes) in format!("{name:<20}").as_bytes().chunks(4).enumerate() {
-                self.set(0x20 + 4 * index as u32, u32::from_be_bytes(bytes.try_into().unwrap()));
-            }
         }
 
         fn rom(&self) -> Rom {
@@ -454,6 +511,13 @@ mod tests {
 
         fn read_rom(&self, addr: u32, out: &mut [u32]) -> Result<(), ReadError> {
             self.read_ram(addr, out)
+        }
+
+        fn write_ram(&self, addr: u32, words: &[u32]) -> Result<(), WriteError> {
+            let mut game = self.0.lock().unwrap();
+            let game = game.as_mut().filter(|game| !game.contains_key(&READ_ONLY)).ok_or(WriteError { addr })?;
+            game.extend((addr..).step_by(4).zip(words.iter().copied()));
+            Ok(())
         }
     }
 
@@ -511,11 +575,11 @@ mod tests {
         let mut app = App::start();
         app.wait(|_| true).await;
         app.send(Command::PickFile(2));
-        app.wait(|display| display.slot == 2).await;
+        app.wait(|display| display.target.slot == 2).await;
         app.game.exit();
         app.wait_for_intro().await;
         app.game.start();
-        app.wait(|display| display.slot == 2).await;
+        app.wait(|display| display.target.slot == 2).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -614,8 +678,7 @@ mod tests {
         async fn restart_as(&mut self, name: &str) {
             self.game.exit();
             self.wait_for_intro().await;
-            self.game.start();
-            self.game.rename(name);
+            self.game.start_as(name);
         }
     }
 
@@ -703,6 +766,79 @@ mod tests {
         app.send(Command::SetMaxRows(4));
         app.send(Command::Scroll(100));
         app.wait(|display| display.first_row == display.layout.height() - 4).await;
+    }
+
+    fn collect(target: Target) -> Command {
+        Command::EditSave { target, edit: SaveEdit::ToggleStars(StarData { offset: FIRST_COURSE, mask: 0b10 }) }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stars_are_given_in_the_file_that_was_clicked() {
+        let mut app = App::start();
+        let target = app.wait(|_| true).await.target;
+        app.send(Command::PickFile(1));
+        app.send(collect(target));
+        app.wait(|display| display.target.slot == 1 && display.save.byte(FIRST_COURSE) == 0).await;
+        app.send(Command::PickFile(0));
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 0b10).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_click_never_reaches_another_emulator() {
+        let mut app = App::start();
+        let old = app.wait(|_| true).await.target;
+        app.restart_as("").await;
+        let new = app.wait(|_| true).await.target;
+        assert_ne!(old, new);
+        app.send(collect(old));
+        timeout(Duration::from_secs(1), app.notices.changed()).await.expect("nothing was told").unwrap();
+        app.send(collect(new));
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 0b10).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reset_clears_the_picked_file_when_asked_to() {
+        let mut app = App::start();
+        app.game.set(SAVES + FIRST_COURSE, 0x0100_0000);
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 1).await;
+        app.game.set(TIMER, 100);
+        sleep(TICK * 4).await;
+        app.game.set(TIMER, 1000);
+        app.send(Command::SetDeleteOnReset(true));
+        sleep(TICK * 4).await;
+        app.wait(|display| display.delete_on_reset && display.save.byte(FIRST_COURSE) == 1).await;
+        for timer in [59, 201] {
+            app.game.set(TIMER, timer);
+            sleep(TICK * 4).await;
+            assert_eq!(app.wait(|_| true).await.save.byte(FIRST_COURSE), 1);
+        }
+        app.game.set(TIMER, 60);
+        app.wait(|display| display.save.byte(FIRST_COURSE) == 0).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deleting_turns_itself_off_when_it_fails() {
+        let mut app = App::start();
+        app.game.set(READ_ONLY, 1);
+        app.game.set(TIMER, 100);
+        app.send(Command::SetDeleteOnReset(true));
+        timeout(Duration::from_secs(1), app.notices.changed()).await.expect("nothing was told").unwrap();
+        app.wait(|display| !display.delete_on_reset).await;
+    }
+
+    #[test]
+    fn decomp_files_are_never_deleted() {
+        let game = Game::new();
+        let mut session = game.attach(None).unwrap();
+        session.location.buffer = 0x4_b4a0;
+        game.set(TIMER, 100);
+        game.set(0x4_b4a0 + FIRST_COURSE, 0x0100_0000);
+        let mut desk = Desk::new(Layouts::new(&std::env::temp_dir()), watch::channel(String::new()).0);
+        desk.delete_on_reset = true;
+        for _ in 0..2 {
+            let display = session.tick(&mut desk).unwrap().unwrap();
+            assert_eq!(display.save.byte(FIRST_COURSE), 1);
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 
 namespace StarDisplay
 {
@@ -8,6 +9,33 @@ namespace StarDisplay
     {
         public static string Root;
         public static Bitmap gold_star { get { return new Bitmap(Path.Combine(Root, "StarManager/images/gold_star.png")); } }
+    }
+
+    // Host memory of an emulator: every console word is little-endian
+    public class FakeProcess
+    {
+        public byte[] Ram = Enumerable.Repeat((byte)0x11, 0x400000).ToArray();
+        public bool WriteBytes(IntPtr addr, byte[] data) { data.CopyTo(Ram, (int)addr); return true; }
+    }
+
+    // run.sh adds the writing functions of MemoryManager to this class
+    public partial class SaveWriter
+    {
+        public FakeProcess Process = new FakeProcess();
+        public int FileLength = 0x70;
+        public byte[] Stars;
+        public bool isDecomp, isStarsInvalidated, isInvalidated;
+        IntPtr filePtr = new IntPtr(0x207700), starsCountPtr = new IntPtr(0x33B218);
+        IntPtr areaPtr = new IntPtr(0x33B249), spawnPointPtr = new IntPtr(0x33B248), levelSpawnPtr = new IntPtr(0x33B24A);
+        IntPtr hpPtr = new IntPtr(0x33B21C), menuModifierPtr = new IntPtr(0x33B23A), spawnStatusPtr = new IntPtr(0x33B24B), igtigtPtr = new IntPtr(0x33B26A);
+
+        public uint Word(int addr) { return BitConverter.ToUInt32(Process.Ram, addr); }
+        public byte[] File()
+        {
+            var file = new byte[FileLength];
+            for (int i = 0; i < FileLength; i++) file[i] = Process.Ram[0x207700 + (i ^ 3)];
+            return file;
+        }
     }
 
     public class GraphicsManager

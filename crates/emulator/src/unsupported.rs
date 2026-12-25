@@ -5,6 +5,12 @@ use stardisplay_core::memory::{N64Memory, ReadError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Process {}
 
+impl Process {
+    pub fn is_project64(&self) -> bool {
+        match *self {}
+    }
+}
+
 pub fn find() -> Option<Process> {
     None
 }

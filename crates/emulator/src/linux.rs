@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-use stardisplay_core::memory::{N64Memory, ReadError};
+use stardisplay_core::memory::{N64Memory, ReadError, WriteError};
 use stardisplay_elevator::relay::{self, Relay};
 use stardisplay_elevator::{self as elevator, Emulator};
 
@@ -16,6 +16,12 @@ const MIN_REGION: u64 = 0x40_0000;
 pub struct Process {
     pub pid: u32,
     pub emulator: Emulator,
+}
+
+impl Process {
+    pub fn is_project64(&self) -> bool {
+        self.emulator == Emulator::Project64
+    }
 }
 
 pub fn find() -> Option<Process> {
@@ -67,6 +73,16 @@ impl N64Memory for Console {
 
     fn read_rom(&self, addr: u32, out: &mut [u32]) -> Result<(), ReadError> {
         self.read(self.rom, addr, out)
+    }
+
+    fn write_ram(&self, addr: u32, words: &[u32]) -> Result<(), WriteError> {
+        let Memory::File(file) = &self.memory else { return Err(WriteError { addr }) };
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        file.write_all_at(&bytes, self.ram + addr as u64).map_err(|_| WriteError { addr })
+    }
+
+    fn can_write(&self) -> bool {
+        matches!(self.memory, Memory::File(_))
     }
 }
 

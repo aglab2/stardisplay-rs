@@ -1,3 +1,4 @@
+pub mod edit;
 pub mod icon;
 pub mod layout;
 pub mod levels;

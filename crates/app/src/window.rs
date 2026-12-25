@@ -4,14 +4,16 @@ use eframe::egui::{
     self, Color32, Context, DragValue, Event, FontId, MouseWheelUnit, RichText, Sense, TextEdit, Ui, Vec2,
     ViewportCommand, vec2,
 };
-use stardisplay_core::layout::{Icons, Layout, Line, Side};
+use stardisplay_core::edit::{SaveEdit, Warp};
+use stardisplay_core::layout::{Icons, Layout, Line, Side, StarData};
+use stardisplay_core::levels;
 use stardisplay_core::scene::{self, Input, Scene};
 use tokio::sync::{oneshot, watch};
 
-use crate::dialogs::{LineEditor, Recolor, ask, child_window};
+use crate::dialogs::{FlagsEditor, LineEditor, Recolor, WarpWindow, ask, child_window};
 use crate::files::Files;
 use crate::painter::{self, Painter};
-use crate::session::{Command, Display, State};
+use crate::session::{Command, Display, State, Target};
 use crate::settings::{self, Extra, Settings};
 
 pub const DEFAULT_SIZE: Vec2 = vec2(360.0, 460.0);
@@ -19,6 +21,7 @@ const DEFAULT_STARS_SHOWN: u8 = 7;
 const MENU_HEIGHT: f32 = 260.0;
 const RESIZE_PAUSE: f64 = 0.2;
 const POINTS_PER_ROW: f32 = 23.0;
+const NO_CHEATING: &str = "No cheating on decomp ROMs allowed FUNgineer";
 const FILES: [&str; 4] = ["File A", "File B", "File C", "File D"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -26,6 +29,8 @@ enum Mode {
     #[default]
     Watch,
     EditLayout,
+    EditFile,
+    ClickToWarp,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,6 +53,10 @@ pub struct Window {
     line_editor: Option<LineEditor>,
     recolor: Option<Recolor>,
     asks_overwrite: bool,
+    asks_complete: Option<Target>,
+    flags_editor: Option<FlagsEditor>,
+    warp_window: Option<WarpWindow>,
+    warp: Warp,
     notice: Option<String>,
     size: SizeRequest,
     scrolled: f32,
@@ -79,6 +88,10 @@ impl Window {
             line_editor: None,
             recolor: None,
             asks_overwrite: false,
+            asks_complete: None,
+            flags_editor: None,
+            warp_window: None,
+            warp: Warp { level: 0, area: 1, node: 10 },
             notice: None,
             size: SizeRequest::default(),
             scrolled: 0.0,
@@ -186,9 +199,47 @@ impl Window {
             self.show_settings = true;
         }
         ui.menu_button("Game Edits", |ui| {
+            let can_write = display.can_write;
+            if !can_write {
+                ui.weak("Only reading is allowed by the elevator of obs-emuspy.\nInstall stardisplay-elevator to edit the game.");
+            }
+            for (mode, name) in [(Mode::EditFile, "Edit File"), (Mode::ClickToWarp, "Click to Warp")] {
+                let on = self.mode == mode;
+                if ui.add_enabled(can_write, egui::Button::selectable(on, name)).clicked() {
+                    if mode == Mode::ClickToWarp && display.decomp {
+                        self.notice = Some(NO_CHEATING.to_owned());
+                    } else {
+                        self.set_mode(if on { Mode::Watch } else { mode });
+                    }
+                    ui.close();
+                }
+            }
+            if item(ui, can_write, "Warp to level...") {
+                if display.decomp {
+                    self.notice = Some(NO_CHEATING.to_owned());
+                } else {
+                    let level = display.level.unwrap_or_default();
+                    self.warp_window = Some(WarpWindow { warp: Warp { level, area: 1, node: 10 } });
+                }
+            }
+            if item(ui, can_write, "Edit Flags...") {
+                self.flags_editor = Some(FlagsEditor::new(display));
+            }
+            if item(ui, can_write, "100% File") {
+                self.asks_complete = Some(display.target);
+            }
+            if item(ui, true, "Save File to .eep...") {
+                self.files.export_save(display);
+            }
+            let on = display.delete_on_reset && !display.decomp;
+            let delete = egui::Button::selectable(on, "Delete file on reset");
+            if ui.add_enabled(can_write && !display.decomp, delete).clicked() {
+                self.files.send(Command::SetDeleteOnReset(!on));
+                ui.close();
+            }
             ui.menu_button("Pick File", |ui| {
                 for (index, name) in (0..).zip(FILES) {
-                    if ui.radio(index == display.slot, name).clicked() {
+                    if ui.radio(index == display.target.slot, name).clicked() {
                         self.files.send(Command::PickFile(index));
                         ui.close();
                     }
@@ -243,9 +294,32 @@ impl Window {
 
     fn click(&mut self, display: &Display, at: Vec2, width: f32) {
         let window = scene::Window { first_row: display.first_row, rows: self.settings.display.max_rows };
+        if self.settings.display.only_collectables {
+            return;
+        }
         let Some(hit) = scene::hit(&display.layout, window, width, at.x, at.y) else { return };
         match self.mode {
             Mode::Watch => {}
+            Mode::EditFile => {
+                let Some(Line::Course(course)) = display.layout.line(hit.side, hit.row) else { return };
+                let Some(stars) = course.stars() else { return };
+                let clicked = hit.star.map_or(display.layout.shown_mask(), |star| 1 << star);
+                let clicked = StarData { mask: stars.mask & clicked, ..stars };
+                if clicked.mask != 0 {
+                    let edit = SaveEdit::ToggleStars(clicked);
+                    self.files.send(Command::EditSave { target: display.target, edit });
+                }
+            }
+            Mode::ClickToWarp => {
+                let below = (hit.row..).map_while(|row| display.layout.line(hit.side, row));
+                let course =
+                    below.filter_map(|line| if let Line::Course(course) = line { Some(course) } else { None }).next();
+                let level = course.and_then(|course| levels::by_save_offset(course.stars()?.offset));
+                if let Some(level) = level {
+                    let warp = Warp { level: level.id, ..self.warp };
+                    self.files.send(Command::Warp { target: display.target, warp });
+                }
+            }
             Mode::EditLayout => match (display.layout.line(hit.side, hit.row), hit.star) {
                 (Some(Line::Course(_)), Some(star)) => self.toggle_star(hit.side, hit.row, star),
                 _ => self.line_editor = LineEditor::new(&display.layout, hit.side, hit.row),
@@ -267,6 +341,9 @@ impl Window {
         if self.line_editor.as_mut().is_some_and(|editor| editor.show(ctx, &self.files)) {
             self.line_editor = None;
         }
+        if self.flags_editor.as_mut().is_some_and(|editor| editor.show(ctx, &self.files)) {
+            self.flags_editor = None;
+        }
         if self.recolor.as_mut().is_some_and(|recolor| recolor.show(ctx, &self.files)) {
             self.recolor = None;
         }
@@ -274,6 +351,26 @@ impl Window {
             self.settings_window(ctx);
         }
         if let State::Display(display) = state {
+            if let Some(window) = &mut self.warp_window
+                && let Some(go) = window.show(ctx)
+            {
+                if go {
+                    self.warp = window.warp;
+                    self.files.send(Command::Warp { target: display.target, warp: self.warp });
+                }
+                self.warp_window = None;
+            }
+            if let Some(target) = self.asks_complete {
+                let question =
+                    format!("Give {} all stars, keys and caps?", FILES[target.slot as usize].replace("File", "file"));
+                let answer = ask(ctx, "100% File", &question, ["OK", "Cancel"]);
+                if answer == Some(0) {
+                    self.files.send(Command::EditSave { target, edit: SaveEdit::Complete });
+                }
+                if answer.is_some() {
+                    self.asks_complete = None;
+                }
+            }
             if self.asks_overwrite {
                 let question =
                     format!("There already is a layout for {}. Do you want to overwrite it?", display.layout_of);
