@@ -25,6 +25,7 @@ const DEFAULT_STARS_SHOWN: u8 = 7;
 const MENU_HEIGHT: f32 = 260.0;
 const RESIZE_PAUSE: f64 = 0.2;
 const POINTS_PER_ROW: f32 = 23.0;
+const READ_ONLY: &str = "Install stardisplay-elevator to edit the game.";
 const NO_CHEATING: &str = "No cheating on decomp ROMs allowed FUNgineer";
 const FILES: [&str; 4] = ["File A", "File B", "File C", "File D"];
 
@@ -253,7 +254,9 @@ impl Window {
         ui.menu_button("Game Edits", |ui| {
             let can_write = display.can_write;
             if !can_write {
-                ui.weak("Only reading is allowed by the elevator of obs-emuspy.\nInstall stardisplay-elevator to edit the game.");
+                let notice = RichText::new("Read-only").strong().color(Color32::from_rgb(255, 190, 80));
+                ui.label(notice).on_hover_text(READ_ONLY);
+                ui.separator();
             }
             for (mode, name) in [(Mode::EditFile, "Edit File"), (Mode::ClickToWarp, "Click to Warp")] {
                 let on = self.mode == mode;
