@@ -206,7 +206,7 @@ mod tests {
         layout.prepare_for_edit();
         write(&path, &layout).unwrap();
         assert_eq!(read(&path), Ok(Layout::default()));
-        assert!(write(Path::new("/dev/null/a.jsml"), &layout).is_err());
+        assert!(write(&path.join("a.jsml"), &layout).is_err());
     }
 
     #[tokio::test]

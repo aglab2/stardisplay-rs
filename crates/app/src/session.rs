@@ -898,7 +898,7 @@ mod tests {
         let before = app.wait(|_| true).await;
         for command in [
             Command::OpenLayout("/nonexistent/a.jsml".into()),
-            Command::SaveLayoutAs("/dev/null/a.jsml".into()),
+            Command::SaveLayoutAs(std::env::current_exe().unwrap().join("a.jsml")),
             Command::SaveLayout,
             Command::Edit(Box::new(|layout| {
                 layout.groups.clear();
