@@ -90,7 +90,7 @@ impl SaveLocation {
         if !self.is_decomp() {
             write_u16(mem, STAR_COUNT, new.star_count(layout) as u16)?;
         }
-        let words = old.bytes().chunks_exact(4).zip(new.bytes().as_chunks().0);
+        let words = old.bytes().as_chunks::<4>().0.iter().zip(new.bytes().as_chunks().0);
         for (addr, (old, new)) in (addr..).step_by(4).zip(words) {
             if old != new {
                 mem.write_ram(addr, &[u32::from_be_bytes(*new)])?;

@@ -74,7 +74,7 @@ impl Icon {
 
     pub fn from_rgba16(texture: &[u8; 512]) -> Self {
         let channel = |bits: u16| ((bits & 31) << 3 | (bits & 31) >> 2) as u8;
-        let pixels = texture.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]]));
+        let pixels = texture.as_chunks().0.iter().map(|p| u16::from_be_bytes(*p));
         let rgba = pixels.flat_map(|p| [channel(p >> 11), channel(p >> 6), channel(p >> 1), (p & 1) as u8 * 255]);
         Self { width: 16, height: 16, rgba: rgba.collect() }
     }

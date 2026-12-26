@@ -49,8 +49,8 @@ struct BoxContent {
 impl Rom {
     pub fn new(mut data: Vec<u8>) -> Self {
         match data.get(..4) {
-            Some([0x40, 0x12, 0x37, 0x80]) => data.chunks_exact_mut(4).for_each(|w| w.reverse()),
-            Some([0x37, 0x80, 0x40, 0x12]) => data.chunks_exact_mut(2).for_each(|h| h.reverse()),
+            Some([0x40, 0x12, 0x37, 0x80]) => data.as_chunks_mut::<4>().0.iter_mut().for_each(|w| w.reverse()),
+            Some([0x37, 0x80, 0x40, 0x12]) => data.as_chunks_mut::<2>().0.iter_mut().for_each(|h| h.reverse()),
             _ => {}
         }
         let mut rom = Self { data, behaviours: Behaviours::default(), boxes: Vec::new() };
@@ -135,7 +135,7 @@ impl Rom {
         let segment = &segment[..size.min(segment.len())];
 
         let find = |call: u32| -> Result<Vec<u32>, BadRom> {
-            let calls = segment.chunks_exact(4).enumerate().filter(|(_, word)| **word == call.to_be_bytes());
+            let calls = segment.as_chunks::<4>().0.iter().enumerate().filter(|(_, word)| **word == call.to_be_bytes());
             calls.map(|(index, _)| self.script_start(start, index as u32 * 4)).collect()
         };
         let behaviours =

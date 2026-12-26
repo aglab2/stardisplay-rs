@@ -155,7 +155,7 @@ fn save_data_is_located() {
     let Some(dir) = fixtures("dumps") else { return };
     for expected in golden("dump") {
         let dump = std::fs::read(dir.join(expected[0])).unwrap();
-        let words = dump.chunks_exact(4).map(|w| u32::from_be_bytes(w.try_into().unwrap()));
+        let words = dump.as_chunks().0.iter().map(|w| u32::from_be_bytes(*w));
         let ram: Vec<u32> = words.take(SCAN_WORDS).collect();
         let found = locate(&ram).unwrap();
         let (buffer, code) = (found.buffer | 0x8000_0000, found.code_addr);
