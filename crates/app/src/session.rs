@@ -746,12 +746,18 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn another_hack_returns_to_the_intro() {
-        for (addr, value) in [(CODE, 0), (CHECKSUM, 1)] {
-            let mut app = App::start();
-            app.wait(|_| true).await;
-            app.game.set(addr, value);
-            app.wait_for_intro().await;
-        }
+        let mut app = App::start();
+        app.wait(|_| true).await;
+        app.game.set(CODE, 0);
+        app.wait_for_intro().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_checksum_starts_a_new_session() {
+        let mut app = App::start();
+        let first = app.wait(|_| true).await.target.session;
+        app.game.set(CHECKSUM, 1);
+        app.wait(|display| display.target.session == first + 1).await;
     }
 
     #[tokio::test(start_paused = true)]
