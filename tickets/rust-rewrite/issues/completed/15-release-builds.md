@@ -19,3 +19,5 @@ Note: the workflows have never run on GitHub, since nothing is pushed yet. They 
 - All tests were run as Windows programs in Wine. The release itself is built with MSVC, which was not tried.
 - A release needs the tag to match `version` in `Cargo.toml`: `v0.1.0` for `0.1.0`.
 - `LICENSES.html` comes from `cargo-about`. A new license fails the release until it is accepted in `tools/release/about.toml`. The `.exe` has no license file with it, the list is attached to the release.
+
+Note: since 2026-12-26 a release has only the `.exe` and `stardisplay-linux-x64.zip` with the two Linux programs and `install-elevator.sh`, by decision of the user. `LICENSES.html` and the `cargo-about` scripts are gone.

@@ -21,3 +21,5 @@ Note: tried against a local stand-in for GitHub, on Linux and with the Windows b
 - Versions are compared as three numbers. Tags of another form are never offered.
 - The skipped version survives resetting the settings.
 - Until the repository has a release, GitHub answers 404 and nothing is shown.
+
+Note: since 2026-12-26 the Linux update comes from a `.zip`, whose top level must contain `stardisplay`.

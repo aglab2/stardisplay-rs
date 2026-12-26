@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::io::{self, Read};
+use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use crate::web;
 
 const REPOSITORY: &str = "aglab2/stardisplay-rs";
 const API: &str = "https://api.github.com/repos";
-const ASSET: &str = if cfg!(windows) { "stardisplay-windows-x64.exe" } else { "stardisplay-linux-x64.tar.gz" };
+const ASSET: &str = if cfg!(windows) { "stardisplay-windows-x64.exe" } else { "stardisplay-linux-x64.zip" };
 const PROGRAM: &str = "stardisplay";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -96,22 +96,17 @@ pub async fn install(release: Release) -> Result<(), UpdateError> {
     let response = client.get(release.url().unwrap_or_default()).send().await?.error_for_status()?;
     let data = web::read(response, MAX_PROGRAM).await?.ok_or(UpdateError::TooLarge)?;
     let replace = move || {
-        let data = if ASSET.ends_with(".tar.gz") { unpack(&data)? } else { data };
+        let data = if ASSET.ends_with(".zip") { unpack(&data)? } else { data };
         replace_and_start(&program, &data, env::args_os().skip(1).collect())
     };
     Ok(spawn_blocking(replace).await.map_err(io::Error::other)??)
 }
 
 fn unpack(data: &[u8]) -> io::Result<Vec<u8>> {
-    for entry in tar::Archive::new(flate2::read::GzDecoder::new(data)).entries()? {
-        let entry = entry?;
-        if entry.path()?.file_name().is_some_and(|name| name == PROGRAM) && entry.header().entry_type().is_file() {
-            let mut program = Vec::new();
-            entry.take(MAX_PROGRAM as u64).read_to_end(&mut program)?;
-            return Ok(program);
-        }
-    }
-    Err(io::Error::other("the download does not contain Star Display"))
+    let mut archive = zip::ZipArchive::new(Cursor::new(data))?;
+    let mut program = Vec::new();
+    archive.by_name(PROGRAM)?.take(MAX_PROGRAM as u64).read_to_end(&mut program)?;
+    Ok(program)
 }
 
 fn beside(program: &Path, suffix: &str) -> PathBuf {
@@ -152,6 +147,8 @@ fn replace_and_start(program: &Path, data: &[u8], arguments: Vec<OsString>) -> i
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     fn release(version: &str) -> Release {
@@ -184,15 +181,17 @@ mod tests {
 
     #[test]
     fn the_program_is_found_in_the_archive() {
-        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), Default::default()));
-        for (path, data) in [("stardisplay/stardisplay-elevator", "no"), ("stardisplay/stardisplay", "yes")] {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(data.len() as u64);
-            header.set_cksum();
-            archive.append_data(&mut header, path, data.as_bytes()).unwrap();
-        }
-        let data = archive.into_inner().unwrap().finish().unwrap();
+        let archive = |files: &[(&str, &str)]| {
+            let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for (name, data) in files {
+                archive.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                archive.write_all(data.as_bytes()).unwrap();
+            }
+            archive.finish().unwrap().into_inner()
+        };
+        let data = archive(&[("stardisplay-elevator", "no"), ("stardisplay", "yes")]);
         assert_eq!(unpack(&data).unwrap(), b"yes");
+        assert!(unpack(&archive(&[("stardisplay-elevator", "no")])).is_err());
         assert!(unpack(b"<html>").is_err());
     }
 

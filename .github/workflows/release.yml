@@ -18,18 +18,12 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-about
       - run: cargo build --locked --release -p stardisplay -p stardisplay-elevator
-      - run: tools/release/licenses.sh LICENSES.html
-      - run: tools/release/package-linux.sh target/release LICENSES.html stardisplay-linux-x64.tar.gz
+      - run: zip -j stardisplay-linux-x64.zip target/release/stardisplay target/release/stardisplay-elevator tools/release/install-elevator.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: |
-            stardisplay-linux-x64.tar.gz
-            LICENSES.html
+          path: stardisplay-linux-x64.zip
   windows:
     needs: [checks, version]
     runs-on: windows-latest
@@ -52,6 +46,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes stardisplay-windows-x64.exe stardisplay-linux-x64.tar.gz LICENSES.html
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes stardisplay-windows-x64.exe stardisplay-linux-x64.zip
         env:
           GH_TOKEN: ${{ github.token }}
